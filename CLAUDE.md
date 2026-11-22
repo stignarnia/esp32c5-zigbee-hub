@@ -147,13 +147,9 @@ alone → EN 0 (reset); DTR alone → BOOT 0.
 The home network: WPA2/WPA3 mixed, **5 GHz channel 52 (5260 MHz) — a DFS channel.**
 The reference repo measured the C5 on DFS channel 64: API logins took 10–28 s and
 often timed out; on channel 48 they took 0.8–2.6 s. Espressif documents that the
-C5 cannot detect radar or vacate DFS channels.
-
-**Decision:** test on DFS channel 52 first — the reference measured channel 64 with
-older firmware, and nobody knows how 52 behaves with ours. Measure time-to-IP,
-disconnect reasons (esp. 201 NO_AP_FOUND) and HTTP latency over a long run. Only if
-it's bad does the user move the home network to 36/40/44/48 (they control the router).
-The flash script warns on DFS channels but doesn't refuse.
+C5 cannot detect radar or vacate DFS channels. Tested on DFS as is (user decision): the 42 h
+soak passed (Phase 1), so nothing forces a move; the router has been on ch 36 since the
+Phase 3 tests. The flash script warns on DFS channels but doesn't refuse.
 
 Visible 2.4 GHz neighbours: Wi-Fi channels 6, 8, 9, 11 → Zigbee channels 15 and
 25 are the clean ones.
@@ -265,6 +261,8 @@ evidence; where something is still open there, it points here.
       giving 802.15.4 priority while pairing is open would make joins themselves more reliable
       (user's call: Wi-Fi slower during those minutes)
 - [ ] Optional: signed updates (design in Phase 2)
+- [ ] Where the key is, from Home Assistant (Phase 5c): the hub reading HA states, the keys-alarm
+      rule; waits for a Pixel Tag sold in the EU
 - [ ] Zigbee device firmware updates (built 2026-11-18, Phase 3; the S60ZBTPF updated to 2.1.3
       from HA): still unseen: the jitter-only notify of a real offer, Cancel during a transfer, a
       wrong sha512, a battery device's update. Open decision: how HA shows versions (now the
@@ -327,13 +325,12 @@ evidence; where something is still open there, it points here.
       buzzers (only up to 1 s was) (Phase 1b)
 
 ### Open decisions (the user's)
-- [ ] keys alarm M2: what if Wi-Fi sensing misses a walk to the door (decided by the sensing
-      test) (Phase 5b)
-- [ ] keys alarm F11: the person coming home seen on the landing before opening → alarm
-      (Phase 5b)
 - [ ] keys alarm F2 (B leaves while A has the key → alarm) was accepted "only if it stops when
       the door closes **and** the hub guarantees A has the key and it isn't in the house". The
-      first part holds; the second can't: the hub never knows where the key is (Phase 5b)
+      first part holds; the second only with Phase 5c, and only when HA confirms the key is away
+- [ ] keys alarm F4 (B opens the door while A is away with the key → alarm, and B can't stop it
+      with a tap): never accepted (user, 2026-11-22). Phase 5c silences it when HA confirms the
+      key is away; with the key in the house it stays an alarm (Phase 5b)
 
 ### Cannot be tested yet
 - Home Assistant auto discovery on the LAN: no Home Assistant on the hub's LAN, and the hub is
@@ -360,11 +357,8 @@ Notes from the first boot:
 - The PSRAM self-test cost ~1 s of boot (`psram timing tuning` at 191 ms →
   `memory test OK` at 1238 ms). **Disabled** (`CONFIG_SPIRAM_MEMTEST=n`, user
   request) after it passed on every boot; app now starts at 0.49 s.
-- Rev v1.0 silicon: **PSRAM is not encrypted even with flash encryption**, and
-  IDF warns against TLS allocations in PSRAM (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`).
-  We don't plan flash encryption, but Phase 4 must decide deliberately where
-  microlink's TLS/WireGuard state lives (keys internal, bulk buffers in PSRAM). Decided in
-  Phase 4: mbedTLS allocations in PSRAM (RAM lever 3).
+- Rev v1.0 silicon: PSRAM is not encrypted even with flash encryption (not used here); mbedTLS
+  allocations went to PSRAM in Phase 4 (RAM lever 3)
 
 ### Phase 1 — Provisioning + 5 GHz Wi-Fi (done 2026-11-04; 42 h soak passed 2026-11-06)
 - [x] `flash.sh` (+ `tools/mkprov.py`):
@@ -413,14 +407,12 @@ Notes from the first boot:
      - if not safe, re-checked every second until it is
   4. so a router that's off overnight costs a handful of reboots, never a loop
   - [x] watchdog reboot logged on the next boot; [x] shown in the UI (Status → Wi-Fi recovery)
-  - gate implemented 2026-11-06 (`reboot_gate` in `main.c`): defers while the pairing
-    window is open, a device is actively being interviewed, or a firmware upload is
-    being written; flushes the device registry before allowing it. Since Phase 5
-    (`automation_reboot_blocker`) also: a script running, a timer or cron job due within
-    2 min, a buzzer pattern playing; script `state` and named timers saved first (timers
-    with a global function name survive in RTC memory; anonymous ones are lost). Since
-    2026-11-18 also: a device firmware update being fetched or sent (`zb_ota_busy`). Seeing the
-    watchdog fire and the gate defer it: see Still to do (router-off session)
+  - gate (`reboot_gate` in `main.c`, 2026-11-06) defers while the pairing window is open, a
+    device is being interviewed, a firmware upload is being written, a device firmware update is
+    fetched or sent (`zb_ota_busy`), or `automation_reboot_blocker` says no (a script running, a
+    timer or cron job due within 2 min, a buzzer pattern playing); it flushes the registry,
+    script `state` and named timers first (timers with a global function name survive in RTC
+    memory; anonymous ones are lost). Seeing it fire and defer: Still to do (router-off session)
   - the cost being guarded: a reboot takes a few seconds until Zigbee is back
     (network restored from `zb_storage`, no re-pairing), and reports sent in that
     window are lost. Hence the gating
@@ -472,158 +464,74 @@ Ping from the dev machine: 80/80 over 7 min, avg 9.6 ms, max 96 ms. 0 disconnect
 
 #### Compared with the reference repo (same chip; numbers from its README/CLAUDE.md)
 
-| | reference (zigbee2esphome) | ours, Phase 1 |
-|---|---|---|
-| boot → Wi-Fi | 25–27 s, "0 failed attempts" | **4.07 s** after abrupt reset; ~2.4 s clean |
-| scanning | all-channel (their own test: longer passive dwell made it *worse*, 51 s vs 27 s) | fast scan + per-network channel hint + BSSID-pinned retries |
-| DFS | ch 64: API login 10–28 s, frequent timeouts | ch 52 → router moved to 112; ping 7 ms avg; `GET /api/status` p50 19 ms, max 27 ms (60 req, after 42 h up); login 0.92 s (all PBKDF2) |
-| AP loss (reason 201) | periodic, at −50 dBm, recovered by watchdog | **none in 42.4 h** (no Zigbee/coex yet) |
-| 2.4 GHz | falls back to AUTO band after failures | never |
+With Zigbee + coex running, as the reference measured (Phase 3, 2026-11-06; ch 112 DFS, then ch 36):
 
-Not yet a fair fight: the reference measured with **Zigbee + coex running** (and its
-biggest finding is that Wi-Fi barely associates until `esp_coex_wifi_i154_enable()`
-runs). We had no 802.15.4 yet. Re-run with Zigbee up (Phase 3, 2026-11-06):
-
-| | reference (zigbee2esphome) | ours, Phase 3 (Zigbee + coex; ch 112 DFS, then ch 36) |
+| | reference (zigbee2esphome) | ours |
 |---|---|---|
 | boot → Wi-Fi | 25–27 s | **1.67 s** (5.9 s after an abrupt reset with a stale association); was 17.7 s until the coex-boost bug was fixed |
+| scanning | all-channel (their own test: longer passive dwell made it *worse*, 51 s vs 27 s) | fast scan + per-network channel hint + BSSID-pinned retries |
+| DFS | ch 64: API login 10–28 s, frequent timeouts | ch 112 (Phase 1, no Zigbee): `GET /api/status` p50 19 ms, max 27 ms; login 0.92 s (all PBKDF2) |
+| AP loss (reason 201) | periodic, at −50 dBm, recovered by watchdog | none in 42.4 h (Phase 1) nor in the 43.4 h full-stack soak (Phase 7) |
+| 2.4 GHz | falls back to AUTO band after failures | never |
 | Zigbee up | after Wi-Fi in their boot order | network restored in 13 ms, **before** Wi-Fi starts (formed in 576 ms on first boot) |
 | reports lost under Wi-Fi load | not measured | 0 of 32 (14 idle + 18 loaded) |
-| ping while associated | not reported | 19 ms avg, no power save (was ~60 ms with modem sleep, which turned out unnecessary) vs 7–10 ms without Zigbee |
+| ping while associated | not reported | 19 ms avg, no power save (vs 7–10 ms without Zigbee) |
 
 ### Phase 1b — Buzzer & GPIO hardware validation (user request; done 2026-11-07)
-The user's buzzers: **RUNCCI-YUN "DC 3V active piezo, continuous sound"**, 20 pcs
-(Amazon B0FMXS7H4N; specs hidden behind the cart, no datasheet found). "Piezo"
-in such listings is often wrong — they may be 12 mm electromagnetic types
-(~20–30 mA at 3 V) rather than true piezo (a few mA). **No other parts available**
-(no transistors, resistors, wires, multimeter), so the board measures itself.
+The user's buzzers: **RUNCCI-YUN "DC 3V active piezo, continuous sound"** (Amazon B0FMXS7H4N,
+no datasheet): 12 mm sealed, legs natively 2 header holes apart (5.08 mm). No other parts
+(no transistors, resistors, wires, multimeter), so the board measured itself. Results feed
+Phase 5's `gpio.*` API. Pins and why: "GPIO map of this board" (Hardware). Final placement:
+**buzzer 1 = + IO5 / − IO27, buzzer 2 = + IO6 / − IO8, buzzer 3 = + IO2 / − IO0** (the − pins
+driven low as grounds). A buzzer pin must stay low through reset and boot (no chirp, no
+stuck-high pin in a crash): checked by ear across software and USB hardware resets.
 
-Independent of the other phases; its results feed Phase 5's `gpio.*` API.
-
-- [x] **Inputs from the user** (photos, 2026-11-07):
-  - buzzer: 12 mm black sealed cylinder, ~9–10 mm tall, "+" on the seal sticker, two
-    legs ~7.6 mm apart by eye (= 3 header holes) — **wrong: the legs are natively 2 holes
-    apart (5.08 mm), user 2026-11-08**. The usual "12 mm active buzzer"
-    package, typically electromagnetic (~20–30 mA at 3 V) despite "piezo" in the
-    listing; the probe measures it instead of guessing
-  - board: **Waveshare ESP32-C5-WIFI6-KIT-NXRX** (ESP32-C5-WROOM-1, N16R8). Headers:
-    top `G TX RX 24 23 N/15 27 4 5 NC 28 G 14 13 G VBAT`, bottom
-    `3V3 RST 2 3 0 1 6 7 8 9 10 26 25 5V G VBAT`. On board: RGB LED on IO27, BOOT on
-    IO28, two USB-C ports ("UART" = CH343, "USB" = native USB on GPIO13/14)
-- [x] **Pin choice** (redone 2026-11-08 from the datasheet + this board's schematic: see
-      "GPIO map of this board" in the Hardware section for every pin and why). The buzzer
-      legs are natively 2 holes apart. Final placement: buzzer 1 = + IO5 / − IO27 (ground),
-      buzzer 2 = + IO6 / − IO8 (ground), buzzer 3 = + IO2 / − IO0 (ground). What a buzzer pin must satisfy:
-    - not flash/PSRAM (15–22), USB D−/D+ (13/14), UART0 (11/12) or BOOT (28)
-    - **stays low through reset and boot**, otherwise the buzzer chirps on every reboot (and
-      a stuck-high pin during a crash would be a fail-safe hole). Checked by ear: no chirp
-      across resets with all three buzzers plugged in (software restart and USB hardware reset)
-    - ADC-capable for the + pin if the probe should measure the load (GPIO1–6)
-- [x] **Probe firmware** as a separate tiny project (`tools/gpio_probe/`), flashed
-      app-only and replaced by the hub firmware afterwards (`prov`, `zb_storage`
-      untouched):
-  1. sanity-check the trick first, with no load: drive the pin high/low and read
-     the same pad with the ADC (output driver enabled while the ADC samples). If
-     the C5 can't read a driven pad, fall back to listening + short bursts only
-  2. with the buzzer connected: 200 ms bursts, 1 s apart, at each drive strength
-     (`GPIO_DRIVE_CAP_0..3`), reading the loaded pin voltage during each burst
-  3. classify: active vs passive (continuous tone on DC = active); estimate current
-     from the voltage drop and the datasheet's output characteristics (±30 %)
-  4. user reports loudness at each setting
-- [x] **Measured 2026-11-07** (probe in `ota_1`, hub in `ota_0` untouched; commands
-      `r`/`m`/`b`/`p` over UART0):
+- [x] **Probe firmware** `tools/gpio_probe/`, flashed app-only into `ota_1` (`prov`,
+      `zb_storage` untouched). UART0 commands `r`/`m`/`b`/`p`; `w` = Wi-Fi STA from `prov`
+      pinging the gateway every 50 ms; `l R G B` = RGB LED frame; IO27 only as a ground. It
+      drives a pin and reads the same pad with the ADC
+- [x] **Measured 2026-11-07**:
   - method works: IO5 driven high with nothing attached reads 3355–3365 mV at drive
     strengths 0–3, 0 mV driven low
-  - buzzer 1 on IO5 → GND: **active, electromagnetic** (continuous tone on DC; the
-    loaded pad voltage swings between ~0.4 and 3.35 V at random sample phases = coil
-    switched at audio rate). Average loaded voltage at drive 0/1/2/3: 2.03/2.37/2.70/
-    2.95 V (sticker on), 3.00 V at drive 3 with the sticker off (lowest sample 2.42 V).
-    Estimated against the ESP family figure (40 mA at VOH 2.64 V, drive 3): ~20 mA
-    average, ~50 mA short peaks (±30 %). Loudness rises with drive strength; one beep
-    is useless as an alarm, a 10 s pattern (5 × [1 s of 50/50 ms stutter + 0.4 s on,
-    0.6 s off]) at drive 3, sticker off, was "much better" (user)
-  - **driving it directly resets the chip**: `rst:0x19 RTC_PWR_GLITCH` /
-    `esp_reset_reason()` 14, 4 times in ~20 drives at drive 2–3 (never at 0), and once
-    with buzzer 2 (IO8 high, IO6 low, drive 2) within 0.3 s. The C5 bootloader always
-    arms the power-glitch reset on **VDDPST**, the I/O pad supply
-    (`bootloader_esp32c5.c:96` → `bootloader_power_glitch_reset_config(true)`, no
-    Kconfig): the coil's current pulses and turn-off spikes (no flyback diode) dip the
-    pad supply. (Correction 2026-11-08: no custom bootloader needed — the enable bits,
-    `LP_ANA_POWER_GLITCH_CNTL_REG.PWR_GLITCH_RESET_ENA`, one per supply domain, are R/W
-    from the app. The detectors are an anti-fault-injection feature; not changed)
-  - buzzer 2 on IO6(+)/IO8(−): no load at first (IO6 stays at 3.36 V driven) — it
-    wasn't seated properly (user). The reset with it reversed happened in that state
-  - **reseated firmly, both buzzers at drive 3: 10 runs of 10 s, no reset** (user, 2026-11-07,
-    observed by ear: every run played to the end). So the resets most likely came from
-    loose contacts: an inductive load making and breaking contact throws much larger
-    spikes than one switched cleanly. **Confirmed with serial capture**: the same 10 runs
-    (50 rounds of the pattern below, back to back, ~103 s), 50/50 rounds completed,
-    **0 resets**. Buzzer 1 (bent legs) had reset 4 times alone earlier — its seating
-    then is unknown
-  - the alarm the user picked ("perfect"), both buzzers, drive 3, 5 rounds of 2 s:
-    ping-pong A/B 40 ms each × 10 (0.8 s) → both 30 ms on / 30 ms off × 10 (0.6 s) →
-    both on 0.5 s (the two units' slightly different pitches beat) → 0.1 s off
-  - **consequence for the hub**: direct drive at drive strength 3 works for these
-    buzzers, but they must be soldered or firmly fixed (a loose one can reset the
-    chip, taking Zigbee down). The hub logs the reset reason at boot, so a
-    `RTC_PWR_GLITCH` reset shows up in `hublog`
-- [x] **Follow-up 2026-11-08: the hub reset-looped, the pins changed** (final pins:
-      **buzzer 1 = + IO5 / − IO27, buzzer 2 = + IO6 / − IO8, buzzer 3 = + IO2 / − IO0**)
-  - `t_buzz` (the alarm, played at script start) on the hub: `RTC_PWR_GLITCH` ~1.7 s into
-    every boot → reboot loop, Zigbee down, until the buzzers were pulled out (buzzer 1 then
-    on IO5 → GND, 3 holes apart: the legs, natively 2 apart, had to be bent)
-  - the board has **bare plated holes, no header pins**: a ~0.5 mm buzzer leg in a ~1 mm
-    hole touches only where it leans, so contact makes and breaks with any movement
-  - Phase 1b repeated with the probe: 50/50 rounds, 0 resets, radio off; then with Wi-Fi
-    associated (ch 36, −47 dBm, pinging the gateway every 50 ms, 2163/2163): 50/50, 0
-    resets. **Wi-Fi is not what made the hub reset** (802.15.4 tested later: Phase 5 buzzer
-    endurance, 0 resets with Zigbee traffic)
-  - **breadboard + unsoldered header pins: worse.** The pins stand centred in the board's
-    holes and make contact only while the board is pressed down (IO6 read 3357 mV driven
-    = no load; sounds when pressed, user). Dropped. Without solder, the legs go straight
-    into the board
-  - user rule: each buzzer in two holes **2 apart** (the legs' native spacing, no bending)
-    and **on the antenna side of the IO9/NC row**; the case holds them.
-    The only pairs under the first allow list: IO6–IO8, and IO5–IO27 with IO27 as a ground.
-    With 0–10 allowed, 2–0, 3–1 and 1–7 qualify too, but their 12 mm bodies crowd buzzer 2;
-    the user fitted **buzzer 3 = + IO2 / − IO0** (closest of them, 4 holes from buzzer 2;
-    verified silent across software and USB hardware resets)
-  - **IO15 must never be used** (removed from every pin list): its pad is **SPICS1, the
-    in-package PSRAM chip select** (`IO_MUX_GPIO15_REG = PERIPHS_IO_MUX_U_PAD_SPICS1`; board
-    label "NC/IO15"). Driving it low as a buzzer ground: `rst:0x1a (CPU_LOCKUP)`, then
-    `invalid header` / `SPI flash busy` (garbage flash reads). No damage
-  - **IO27 as a ground** (strapping pin + RGB LED data): its reset level only selects ROM
-    UART printing (`EFUSE_UART_PRINT_CONTROL` 1/2), and this chip's eFuse is 0 = always
-    print, so it is ignored. Boot mode is IO28 (BOOT). With the buzzer on IO5/IO27: 10
-    resets all booted normally, no chirp (one strap reading `0x1a` vs `0x18`, harmless);
-    download mode entered 6/6 (esptool). Its role in download mode on the C5 isn't in
-    these files (C6 analogy: needs high) — 6/6 says the buzzer doesn't disturb it
-  - new pins, probe: IO5/IO27 loaded 3061 mV (2624–3325, coil switching); alarm on both
-    buzzers **50/50 rounds, 0 resets** (110 s). Hub (new firmware, GPIO config buzzer1=5,
-    gnd1=27, buzzer2=6, gnd2=8): `t_buzz` played the full alarm, **0 resets** (uptime
-    46 → 93 s, serial captured), both buzzers heard (user)
-  - the probe gained `w` (Wi-Fi STA from `prov`, RAM-only driver config, no PHY cal stored,
-    pings the gateway every 50 ms) and `l R G B` (RGB LED frame on IO27), and accepts
-    IO27 only as a ground
-  - **tooling**: the CH343 auto-reset circuit resets the chip whenever DTR and RTS differ,
-    even briefly — setting them one after the other in pyserial reset the hub twice.
-    Leave both at their defaults (equal) to read the serial port without a reset
-- [x] **Decision rule** (recorded here with the numbers):
-  - loaded voltage ≥ 3.0 V → direct drive OK, any drive strength that's loud enough
-  - 2.5–3.0 V → direct drive OK at max drive strength, beeps only (no long tones),
-    duty-cycle limited in `gpio.beep`
-  - < 2.5 V → too much current for a pin: needs a transistor (BC547/2N2222 + 1 kΩ)
-  - applied (2026-11-07): 3.00 V average at drive 3, sticker off → direct drive, drive 3.
-    The peaks (dips to 2.42 V) were the open question; 50/50 clean rounds settled it
-- [x] Result became Phase 5's defaults (`auto_gpio.c`): allowed pin list, drive strength, and any
-      on-time/duty limits `gpio.beep` enforces for this buzzer type. Allowed pins:
-      0–10, 23–26, plus **27 as a ground only** (the UI offers only "ground" for it), in
-      `auto_gpio.c` since 2026-11-08 (reasons per pin: GPIO map, Hardware section; the first
-      list, from the measurements, was 3–6, 8–10, 23, 24, 26); drive strength 3 for
-      outputs; a second GPIO driven low works as a buzzer's ground (IO6 + IO8, IO5 + IO27). Tested
-      continuous on-times up to 1 s and the 10 s pattern above, nothing longer — so the
-      first `gpio.beep` cap is 2 s per pulse (the probe's limit) until longer tones are
-      measured
+  - **active, electromagnetic** (continuous tone on DC; the loaded pad swings ~0.4–3.35 V =
+    coil switched at audio rate). Average loaded voltage at drive 0/1/2/3: 2.03/2.37/2.70/
+    2.95 V (sticker on), 3.00 V at drive 3 with the sticker off (lowest sample 2.42 V): ~20 mA
+    average, ~50 mA short peaks (±30 %, against the ESP figure of 40 mA at VOH 2.64 V).
+    Loudness rises with drive strength
+  - **a loose buzzer resets the chip**: `rst:0x19 RTC_PWR_GLITCH` (`esp_reset_reason()` 14),
+    4 times in ~20 drives at drive 2–3 (never at 0), once more with buzzer 2 badly seated. The
+    C5 bootloader always arms the power-glitch reset on **VDDPST**, the I/O pad supply
+    (`bootloader_esp32c5.c:96`); the coil's pulses and turn-off spikes (no flyback diode) dip
+    it. The enable bits (`LP_ANA_POWER_GLITCH_CNTL_REG.PWR_GLITCH_RESET_ENA`) are R/W from the
+    app; an anti-fault-injection feature, not changed. Reseated firmly: **50/50 alarm rounds,
+    0 resets** (serial capture): making and breaking contact is what throws the spikes
+  - the alarm the user picked ("perfect"), drive 3, 5 rounds of 2 s: ping-pong A/B 40 ms
+    each × 10 → both 30/30 ms × 10 → both on 0.5 s (the two pitches beat) → 0.1 s off
+- [x] **Follow-up 2026-11-08: the hub reset-looped, the pins changed**
+  - `t_buzz` (the alarm at script start): `RTC_PWR_GLITCH` ~1.7 s into every boot → reboot
+    loop, Zigbee down, until the buzzers were pulled out. The board has **bare plated holes**:
+    a ~0.5 mm leg in a ~1 mm hole touches only where it leans. A breadboard with unsoldered
+    header pins was worse (contact only while pressed)
+  - not the radios: probe with Wi-Fi associated and pinging every 50 ms (2163/2163), 50/50
+    rounds, 0 resets; Zigbee and Wi-Fi load on the hub: Phase 5 buzzer endurance
+  - user rule: legs straight into two holes **2 apart**, **on the antenna side of the IO9/NC
+    row**; the case holds them. Buzzer 3's pair (2–0) is the closest free one to buzzer 2
+  - **IO15 must never be used**: its pad is **SPICS1, the in-package PSRAM chip select**
+    (board label "NC/IO15"). Driven low as a ground: `rst:0x1a (CPU_LOCKUP)`, then `invalid
+    header` / `SPI flash busy`. No damage
+  - **IO27 as a ground** (strapping pin + RGB LED data): its reset level only selects ROM UART
+    printing, ignored with this chip's eFuse 0. Buzzer on IO5/IO27: 10 resets booted normally,
+    no chirp; download mode entered 6/6 (esptool)
+  - new pins: probe 50/50 rounds, 0 resets; hub `t_buzz` full alarm, 0 resets, both heard
+  - **tooling**: the CH343 auto-reset resets the chip whenever DTR and RTS differ, even
+    briefly (setting them one after the other in pyserial reset the hub twice). Leave both at
+    their defaults (equal) to read the port without a reset
+- [x] **Decision rule**: loaded voltage ≥ 3.0 V → direct drive; 2.5–3.0 V → direct drive at max
+      strength, beeps only; < 2.5 V → transistor (BC547/2N2222 + 1 kΩ). Applied: 3.00 V at drive
+      3 → direct drive at drive 3, buzzers firmly fixed
+- [x] Phase 5 defaults (`auto_gpio.c`): allowed pins 0–10, 23–26, **27 as a ground only**;
+      drive strength 3; a second GPIO driven low as a buzzer's ground. Continuous on-times
+      tested up to 1 s and the 10 s pattern, nothing longer → `gpio.beep` caps a pulse at 2 s
 
 ### Phase 2 — Web UI foundation (done 2026-11-04, verified from the dev machine)
 Components: `web` (server, auth, API, UI in `web/ui/`), `hubsys` (planned reboot,
@@ -651,12 +559,10 @@ OTA bookkeeping), `wifi5g` (runtime network API).
       password → offline 60 s → reverted + reconnected; correct one → OK in < 2 s,
       saved; reset → back to `prov`
 - [x] Vanilla JS, no framework, no build step
-- [x] 2026-11-08: header **light/dark toggle** (follows the system until used; kept in
-      `localStorage`, `data-theme` on `<html>`; CSS tokens for both, `color-scheme` set);
-      **`/favicon.svg`**; links themed (browser defaults were 2.0:1 / 1.7:1 on the dark
-      card, now 7.9:1 / 8.1:1; light 6.3:1 / 6.8:1). Tailscale status line rewritten only
-      when it changes (it was rewritten on every 2 s push, and a re-created link flashes
-      from unvisited to visited colour). Verified by the user
+- [x] 2026-11-08: header **light/dark toggle** (follows the system until used; `localStorage`,
+      `data-theme` on `<html>`), `/favicon.svg`, links themed for contrast in both modes, the
+      Tailscale status line rewritten only when it changes (a re-created link flashed). Verified
+      by the user
 
 #### Remote firmware updates (OTA)
 - [x] `POST /api/ota`: streams into the inactive slot in 4 KB chunks (PSRAM
@@ -773,17 +679,13 @@ For long tests without a serial cable: log on the board, download later.
     Verified: PTI LOW at 0.864 s; boot → IP **1.67 s** (no stale association) and **5.9 s**
     after an abrupt reset (4 s = AP holding the stale association; 5 boots). Zigbee keeps
     the priorities the plan chose — this only ends the boost when it was meant to end
-  - How it was found (so nobody repeats it): blamed on DFS passive scanning first — wrong
-    (moving the router to ch 36 changed nothing); then on "coex denies Wi-Fi until the
-    driver's first connect failure" — wrong (forcing an early failure at 1.8 s didn't
-    help); the A/B that pointed at Zigbee: no Zigbee → probe on air at 1.74 s every boot;
-    Wi-Fi started 20 s after Zigbee → connected on the first attempt. Removed earlier
-    because they "made it worse under coex", but measured *with this bug*: the early auth
-    abort (Phase 1). Re-measured after the fix, 5 abrupt resets: clean boots 1.66 s; with
-    a stale association the AP ignored the aborted-and-retried auth too (retry at 3.8 s →
-    AUTH_EXPIRE at 7.9 s, IP ~8.5 s) vs 5.9 s without the abort → stays removed. The AP
-    now ignores new auths for ~4 s (Phase 1, no Zigbee: 1.8 s). Planned reboots deauth
-    first (`wifi5g_prepare_reboot`), so only crashes and power blips pay the 4 s
+  - How it was found (so nobody repeats it): not DFS passive scanning (moving the router to ch
+    36 changed nothing), not "coex denies Wi-Fi until the first connect failure" (an early
+    failure didn't help). The A/B that pointed at Zigbee: no Zigbee → probe on air at 1.74 s
+    every boot; Wi-Fi started 20 s after Zigbee → connected at once. The early auth abort
+    (Phase 1), re-measured after the fix: with a stale association the AP ignored the retried
+    auth too (IP ~8.5 s vs 5.9 s without the abort), so it stays removed. Planned reboots deauth
+    first (`wifi5g_prepare_reboot`), so only crashes and power blips pay the AP's ~4 s
   - Laptop capture notes: the mt7925 monitor interface works only as `wlan0` itself
     (NetworkManager told `managed no`, RF-kill unblocked), and in that mode it captured
     on ch 36 but nothing on 40 even from a hub probing without coex
@@ -827,25 +729,14 @@ For long tests without a serial cable: log on the board, download later.
   - [x] user names the device; persisted to LittleFS **including the cluster list**
     (reference bug: restored devices had none)
   - rooms: not doing (user decision 2026-11-06)
-- [x] **Acceptance test: a cheap no-name reed/contact sensor** — passed 2026-11-06 (above) (typically Tuya
-      TS0203 or similar). Press "Scan", insert the battery, it shows up, gets
-      interviewed, and reports open/closed. What that needs, because these devices
-      are sleepy end devices that give you seconds, not minutes:
-  - interview starts **immediately** on `device_announce`, no queueing behind
-    other work; all reads batched; retries short and fast while the device is
-    still awake after joining (it polls its parent briefly, then sleeps)
-  - **Tuya "magic packet"**: read Basic attributes (manufacturer name, ZCL
-    version, app version, model ID, power source, 0xFFFE) in one request right
-    after join — many Tuya devices stay silent or misbehave without it
-  - **IAS Zone enrollment**: write our IEEE to `IAS_CIE_Address`, answer the
-    `Zone Enroll Request` with a `Zone Enroll Response` (and also send an
-    unsolicited enroll response, some devices never ask). Without this a contact
-    sensor joins fine and then **never reports**
-  - accept `Zone Status Change Notification` as the state source (not attribute
-    reports) for contact/motion/leak
-  - a sensor that fell asleep mid-interview is finished on its next check-in,
-    instead of being dropped as failed
-  - the UI shows it within a second of the announce, even before the interview ends
+- [x] **Acceptance test: a cheap no-name reed/contact sensor** — passed 2026-11-06 (above): press
+      "Scan", insert the battery, it shows up, gets interviewed and reports open/closed. Sleepy
+      end devices give seconds, not minutes, so: the interview starts **immediately** on the
+      announce, reads batched, retries short; Tuya "magic packet" (Basic attributes incl.
+      0xFFFE in one request; many Tuya devices stay silent without it); IAS enrollment (CIE
+      address write, Enroll Response to the request plus an unsolicited one; without it a
+      contact sensor **never reports**); Zone Status Change Notifications as the state source;
+      a sensor asleep mid-interview is finished at its next check-in
 - [x] Capability mapping, sensors only: IAS Zone and Power Config (battery) verified with the
       contact sensors (zone type contact). Motion / water / smoke / CO / vibration zones,
       Temperature, Humidity, Occupancy and On/Off are built but never seen with such a device
@@ -854,45 +745,32 @@ For long tests without a serial cable: log on the board, download later.
       re-interview (redoes every step; battery devices at their next check-in) — verified
       2026-11-06 on the Door sensor: pressed twice, each time "waiting for it to wake up",
       then on the next open/close the full interview ran and completed in 620 / 639 ms.
-      No controls in the UI was the user's decision of 2026-11-06, reversed 2026-11-17 with
-      the first plug: on/off from Lua, Home Assistant and the card's button (below)
+      Controls (on/off) since the first plug, 2026-11-17 (below)
 - Availability tracking — built: battery devices offline after 25 h of silence; mains devices
       pinged after 10 min of silence. Never seen firing: see Still to do
 - [x] Network map from the coordinator's neighbour table (both sensors listed with
       LQI/RSSI/depth; only direct neighbours have been seen)
-- Zigbee routers (mains devices: plugs, bulbs) were "not tested and not built for" (user
-  decision 2026-11-06). The first one, a plug, was paired 2026-11-17 and is supported
-  (below); bulbs (Level / Color Control) still aren't
-- [x] **First router: a SONOFF S60ZBTPF smart plug (2026-11-17)**. It joined (neighbour
-      table, and its own 180 s permit-join broadcast at the moment it joined) but never
-      showed up as a device: the registry was filled only from `DEVICE_ANNCE`, and no announce
-      reached the hub (none logged); `DEVICE_UPDATE` / `DEVICE_AUTHORIZED` were dropped
-      silently. Now three ways in: announce, join signals (logged, a new device adopted and
-      interviewed at once), and the neighbour table every second (children and routers the
-      registry doesn't know; devices removed since boot are skipped until they announce or
-      join again). Without an announce the MAC capability is guessed: a router is FFD + mains
-      + receiver on (the table's rx-on flag is false for a router heard only via link status;
-      trusting it made the plug "battery (sleepy)" for one build). The interview also reads
-      On/Off at once. Verified: adopted from the neighbour table 57 s after boot, interview
-      379 ms (ep 1: Basic, Identify, Groups, Scenes, On/Off, Metering, Electrical
-      Measurement, Diagnostics, 0xFC57, 0xFC11; ep 242 Green Power proxy), on/off reporting
-      configured, `on: false` read, HA reloaded with it as a sub-device. Join path seen at
-      the next pairings: `DEVICE_UPDATE` (status 1) → adopted and interviewed in 395 ms →
-      `DEVICE_AUTHORIZED` (type 1) 2 s later
-- [x] **Why the plug's announce never arrived (measured 2026-11-17)**. Four pairings: the
-      stack signalled `DEVICE_ANNCE` once (18:00, the raw frame logged 1 ms before the
-      signal: the stack doesn't drop it). At 18:14 a temporary raw 802.15.4 receive log
-      (`--wrap=esp_ieee802154_receive_done`, MAC + NWK sequence numbers) showed the plug's
-      MAC seq 219 (NWK 255) and 223 (NWK 3) received, **MAC 220–222 (NWK 0–2) never
-      delivered by the hub's radio**, all within 63 ms; the announce was among them. RSSI
-      −54 dBm, 0 CRC errors (driver counters, `CONFIG_IEEE802154_TXRX_STATISTIC`): the radio
-      wasn't listening. Those counters: ~1,190 "rx aborted by coex" per 2 min with or
-      without Wi-Fi load (the radio handed to Wi-Fi ~10×/s, Phase 4's 102.4 ms cycle), and
-      47–70 % of the hub's own 802.15.4 transmissions aborted by coex. A unicast lost that way
-      is retried by the MAC; a broadcast isn't. Door/Keys never lost theirs: an end device
-      sends its announce as a MAC unicast to its parent (the hub). The diagnostics were
-      removed afterwards. Also seen: after `Mgmt_Leave` with rejoin the S60ZBTPF went silent
-      (no rejoin) until its button was held
+- [x] **First router: a SONOFF S60ZBTPF smart plug (2026-11-17)**. It joined but never showed up:
+      the registry was filled only from `DEVICE_ANNCE`, none reached the hub, and `DEVICE_UPDATE`
+      / `DEVICE_AUTHORIZED` were dropped. Now three ways in: announce, join signals (a new device
+      adopted and interviewed at once) and the neighbour table every second (devices removed
+      since boot skipped until they announce or join again). Without an announce a router's MAC
+      capability is guessed as FFD + mains + receiver on (the table's rx-on flag is false for a
+      router heard only via link status). The interview also reads On/Off at once. Verified:
+      adopted from the neighbour table 57 s after boot, interview 379 ms (ep 1: Basic, Identify,
+      Groups, Scenes, On/Off, Metering, Electrical Measurement, Diagnostics, 0xFC57, 0xFC11; ep 242
+      Green Power proxy); at later pairings `DEVICE_UPDATE` → interviewed in 395 ms →
+      `DEVICE_AUTHORIZED` 2 s later
+- [x] **Why the plug's announce never arrived (measured 2026-11-17)**. Four pairings, one
+      `DEVICE_ANNCE` (the stack doesn't drop it). A temporary raw 802.15.4 receive log
+      (`--wrap=esp_ieee802154_receive_done`) showed the plug's MAC seq 219 and 223 received and
+      **220–222 never delivered by the hub's radio**, within 63 ms; the announce was among them.
+      RSSI −54 dBm, 0 CRC errors (`CONFIG_IEEE802154_TXRX_STATISTIC`): the radio wasn't listening.
+      ~1,190 "rx aborted by coex" per 2 min with or without Wi-Fi load (the radio handed to Wi-Fi
+      ~10×/s, Phase 4's 102.4 ms cycle); 47–70 % of the hub's own transmissions aborted by coex.
+      A lost unicast is retried by the MAC, a broadcast isn't; an end device's announce is a MAC
+      unicast to its parent, so Door/Keys never lost theirs. Diagnostics removed afterwards.
+      After `Mgmt_Leave` with rejoin the S60ZBTPF went silent until its button was held
 - [x] **On/Off and the meter (2026-11-17)**: `zb_set_on()` (ZB_ON/OFF/TOGGLE, queued to the
       Zigbee task) behind Lua `zb.set(dev, "on", bool)` / `zb.toggle(dev)`, the HA switch
       "Power" (was a binary sensor) and `POST /api/zb/set` (the card's Turn on/off button).
@@ -911,18 +789,13 @@ For long tests without a serial cable: log on the board, download later.
     what a load would draw while off, so "turn on only if the load wants > 10 W" has to be
     on → measure → off (the hub reads the meter back 4 s after a command), or auto-off when
     the draw stays low
-  - verified on the plug (an ~88 W load: 88 W / 221 V / 0.63–0.66 A): Lua set/toggle/off with
-    `zb.on` firing true then false and the errors (unknown device, contact sensor, "power"
-    not settable); aioesphomeapi 46.30.0: switch + 4 sensors listed, switch on → on, 88 W,
-    0.66 A; off → off, 0 W, 0 A; `/api/zb/set` on/off. UI: the card and map code run in Node
-    against live `/api/zb` data, the map rendered (rsvg) and looked at; the card's button and
-    the map tested in the browser by the user (2026-11-17)
-- [x] **Attribute survey** (2026-11-17, an investigation tool, removed the same day at the
-      user's request; the results below stay): at every interview of an always-on device the hub sent
-      Discover Attributes to Metering, Electrical Measurement and every manufacturer cluster
-      (≥ 0xFC00), reads everything listed (6 per read: 16 didn't fit one frame) and logs each
-      value ("survey 0xCCCC/0xAAAA = v") and every error answer; unanswered discovery is
-      re-sent every 5 s, 3 times (0xFC11's first answer was lost). The S60ZBTPF, complete lists:
+  - verified on the plug (an ~88 W load: 88 W / 221 V / 0.63–0.66 A) from Lua (set, toggle,
+    off, `zb.on` true then false, the errors), aioesphomeapi 46.30.0 (switch + 4 sensors, on →
+    88 W, off → 0 W) and `/api/zb/set`; the card's button and the map in the browser by the
+    user (2026-11-17)
+- [x] **Attribute survey** (2026-11-17; a temporary tool, since removed: Discover Attributes on
+      Metering, Electrical Measurement and every manufacturer cluster ≥ 0xFC00, then everything
+      listed read and logged). The S60ZBTPF, complete lists:
   - 0x0702: 0000 summation (0), 0200 status, 0300 unit (0 = kWh), 0301/0302 = 1/1000, 0303,
     0306 (0 = electric). No instantaneous demand
   - 0x0B04: 0000, 0505 V, 0508 A, 050B W, 0600–0605 = 1/100, 1/100, 1/1. **No 0x0300: it does
@@ -941,30 +814,22 @@ For long tests without a serial cable: log on the board, download later.
 - [x] **Time server on the hub endpoint** (2026-11-17): Time cluster server with TimeStatus,
       TimeZone, DstShift, LocalTime. The stack serves the Time attribute from
       `ezb_zcl_time_server_interface_register` (`get_utc_time` returns ZCL time, seconds since
-      2000-01-01 UTC, 0xFFFFFFFF until SNTP); the other four are set every second on the Zigbee
-      task (TimeStatus master | synchronised | master zone/DST). The stored Time attribute stays
-      0xFFFFFFFF: the stack answers reads from the callback. **Answer verified** with a temporary
-      self-check (the hub read its own Time cluster over Zigbee, so the stack built the same
-      reply a device gets; removed after): Time 848266128 = 21:28:48 UTC, 0 s from the clock,
-      TimeStatus 0x07, TimeZone 3600, DstShift 0, LocalTime 22:28:48. A temporary APS hook logging
-      every request for the Time cluster saw that self-check read; no request from the plug in
-      the minutes it ran (it was removed before the plug could be power-cycled). First attempt wrote the Time attribute with `ezb_zcl_set_attr_value` and had no
-      interface: an assertion in the stack on the trial boot (`zigbee` task, `__assert_func`,
-      core dump without a usable backtrace), rolled back by the bootloader as designed; the
-      board wasn't on USB, so the assertion text wasn't captured. **Used** (2026-11-18): every
-      incoming Time-cluster frame is logged (`on_raw_frame` in `zb.c`, "asked the Time server");
-      the S60ZBTPF, unplugged and plugged back in, read it 4 times (Read Attributes, 17:22:05–11)
-      then sent 2 Default Responses. It reads the time at power-up; the Time server stays
+      2000-01-01 UTC, 0xFFFFFFFF until SNTP; the stored attribute stays 0xFFFFFFFF); the other
+      four are set every second on the Zigbee task (TimeStatus master | synchronised | master
+      zone/DST). Verified by the hub reading its own Time cluster over Zigbee (the reply a device
+      gets): 0 s from the clock, TimeStatus 0x07, TimeZone 3600, DstShift 0. Writing the Time
+      attribute with `ezb_zcl_set_attr_value` and no interface asserted in the stack (`zigbee`
+      task) on the trial boot, rolled back. Incoming Time-cluster frames are logged ("asked the
+      Time server"): the S60ZBTPF reads it 4 times at power-up (2026-11-18), so the server stays
 - [x] **Firmware version per device** (2026-11-18): read at every boot, after a rejoin or
       announce, and 60 s after an update the hub ran (user: all three); always-on devices 40 s
       after boot, 20 s apart; sleepy ones when heard from, 30 s apart; 5 tries. Persisted in
       `devices.json`, `fw` in `/api/zb`, "Firmware" row on the card. Basic 0x0001/0x0003/
       0x0006/0x4000 and the device's OTA **client** attributes 0x0002/0x0007/0x0008 (read with
       the ZCL direction bit set). S60ZBTPF: app 16, hw 16, date 20250411, build "1.0.2", OTA
-      file 0x00001002, manufacturer 0x1286, ImageTypeID **0xFFFF** (not filled in). Door/Keys:
-      not heard from yet after the update
-- [x] **Device firmware updates, the OTA Upgrade server** (built 2026-11-18; transfer not run yet,
-      see Still to do). Design agreed with the user: no OTA database on the board; Home Assistant
+      file 0x00001002, manufacturer 0x1286, ImageTypeID **0xFFFF** (not filled in)
+- [x] **Device firmware updates, the OTA Upgrade server** (built and first used 2026-11-18).
+      Design agreed with the user: no OTA database on the board; Home Assistant
       keeps the index. Pieces:
   - `components/zb/zb_ota.c`: OTA Upgrade server cluster on the hub endpoint (file table 1). One
     image at a time, in **PSRAM** (≤ 1 MB): the stack reads blocks on the Zigbee task, where file
@@ -973,11 +838,9 @@ For long tests without a serial cable: log on the board, download later.
     length, total size, optional destination IEEE) and the header against the device
     (manufacturer code, image type, not its current version). Start = `add_ota_file` + Image
     Notify, jitter only (sleepy target: when next heard from; always-on: every 5 min, 6 at
-    most; no ask 5 min after the 6th → failed, "the device didn't ask for the image", added
-    2026-11-18 at the user's request: before, it stayed "offered" and HA showed it installing
-    forever). Cancel = image removed from the stack (on the Zigbee task, so never mid-read) and
-    freed; the device's next block request gets NO_IMAGE_AVAILABLE (untested; no Cancel in HA or
-    the UI, API only). Every
+    most; no ask 5 min after the 6th → failed, "the device didn't ask for the image"). Cancel =
+    image removed from the stack (on the Zigbee task, so never mid-read) and freed; the device's
+    next block request gets NO_IMAGE_AVAILABLE (untested; API only). Every
     server step goes through `zb_ota_on_server_progress`: START admits only the target's short
     address with the image's manufacturer code and image type and another file version, else
     `NO_IMAGE_AVAILABLE`; FINISH answers upgrade time 0 (now); 10 min without a block = failed.
@@ -989,7 +852,7 @@ For long tests without a serial cable: log on the board, download later.
     device, dropped once it runs that version or newer. Install = stage from the offer, start
     by itself once staged
   - API: `GET /api/zb/ota` (state, progress, error), `POST /api/zb/ota` with `action` stage /
-    start / cancel / ask / offer / install (one handler pair: ~48 of 56 URI slots used). Card:
+    start / cancel / ask / offer / install. Card:
     offer + **Install**, progress
   - Home Assistant: an `update` entity "Firmware" per device with an OTA client, listed once its
     version is known (ESPHome ListEntitiesUpdate 116 / UpdateState 117 / UpdateCommand 118:
@@ -1000,61 +863,45 @@ For long tests without a serial cable: log on the board, download later.
     Koenkk/zigbee-OTA `index.json` against `/api/zb`, matched as Zigbee2MQTT does
     (zigbee-herdsman `findMatchingOtaImage`: manufacturer code + image type, min/max file
     version, modelId, manufacturerName), highest version offered; never installs
-  - **When to check is HA's** (user's choice of "option A", 2026-11-18; the app's own 6 h timer
-    is gone, app 1.2.0): HA's native "Controlla aggiornamenti" sends CHECK to each Firmware
-    entity; the hub, which has no index, answers as an ESPHome device whose update source is
-    elsewhere: it sends HA a HomeassistantActionRequest (35, to the client that subscribed
-    with 34) `hassio.addon_stdin` {addon `local_zigbee_hub`, input `check`}, once per minute
-    (HA sends one CHECK per entity); the app reads "check" from stdin (`stdin: true`) and runs
-    the checker. Needs the ESPHome entry option `allow_service_calls` (set through the options
-    flow). HA never calls an ESPHome update entity's check by itself (`should_poll` False in
-    `esphome/entity.py`; 0 CHECKs in 70 min), unlike the marketplace integration, which has
-    its own 6 h timers: hence the automation `zigbee_controlla_aggiornamenti`
-    (`automation.zigbee_controlla_aggiornamenti_firmware`, `automations.yaml`, every 6 h at :00,
-    `homeassistant.update_entity` on `integration_entities('esphome')` update entities). The
-    device-version ask on CHECK was dropped (versions are kept current by the hub itself)
+  - **When to check is HA's** (user, 2026-11-18; app 1.2.0 dropped its own 6 h timer): HA's
+    "Controlla aggiornamenti" sends CHECK to each Firmware entity; the hub, which has no index,
+    sends HA a HomeassistantActionRequest (35, to the client that subscribed with 34)
+    `hassio.addon_stdin` {addon `local_zigbee_hub`, input `check`}, at most once per minute;
+    the app reads "check" from stdin (`stdin: true`) and runs the checker. Needs the ESPHome
+    entry option `allow_service_calls`. HA never checks an ESPHome update entity by itself
+    (`should_poll` False; 0 CHECKs in 70 min), hence the automation
+    `automation.zigbee_controlla_aggiornamenti_firmware` (every 6 h at :00,
+    `homeassistant.update_entity` on the ESPHome update entities)
   - library notes: esp-zigbee-lib is closed source; how the server behaves came from Espressif's
     `examples/ota_upgrade/ota_server` and another project using the same calls (raw handler for
     the query, START gate with `NO_IMAGE_AVAILABLE`, finish times 0)
 - [x] **S60ZBTPF update found, checked without installing** (2026-11-18): asked → Query Next
       Image: manufacturer 0x1286, image type **0x000b**, file 0x00001002. Its own query right
-      after a hub restart said 0xFFFF (the wildcard) and the ImageTypeID read 40 s after boot
-      0xFFFF too, and both overwrote the real type: fixed, 0xFFFF never replaces a known type.
-      Index: `SN-TLSR8656-S60-01-v2.1.3.ota`, 0x1286 / 11 / file 8451 (0x2103), 148864 bytes, header
-      string "Telink OTA Sample Usage"; added to the index as "SONOFF S60ZBTPF\S60ZBTPG", and
-      S60ZBTPF owners report updating from 1.0.2 with Zigbee2MQTT (eWeLink forum). The checker
-      (run here, then in the HA app, v1.1.0 on the HAOS VM) offered it; aioesphomeapi and HA show
-      the update entity on, installed 4098, latest 8451, title "SONOFF S60ZBTPF", features
-      install + progress + release notes (HA serves the notes through `update/release_notes`, its
-      `release_summary` attribute stays null). Renamed to `update.bike_firmware` (the user's
-      scheme: `sensor.bike_potenza`…). Door/Keys reported later (manufacturer 0x1286, file
-      268645895 = 0x10030007, ImageTypeID 0xFFFF; nothing in the index) and were renamed
-      `update.door_firmware`, `update.keys_firmware`. Internal heap after it: 64.7 KB free,
-      lowest 24.6 KB (26.1 KB before)
-- [x] **The check path, end to end** (2026-11-18): Bike offer cleared on the hub → HA
-      `update.bike_firmware` off (latest 4098) → `homeassistant.update_entity` (what the native
-      button calls) → hub log "asked to have local_zigbee_hub check the OTA index" → app
-      "[check_ota] … offered a4c13811bfebffff file 8451" → HA on, latest 8451, within 15 s. The
-      automation, triggered by hand: same path (hub log at the same second, app ran, 0 new
-      offers)
+      after a hub restart and the ImageTypeID read both said 0xFFFF (the wildcard) and overwrote
+      the real type: fixed, 0xFFFF never replaces a known type. Index:
+      `SN-TLSR8656-S60-01-v2.1.3.ota`, 0x1286 / 11 / file 8451 (0x2103), 148864 bytes (listed as
+      "SONOFF S60ZBTPF\S60ZBTPG"). The checker offered it; HA showed the update entity on,
+      installed 4098, latest 8451, install + progress + release notes (served through
+      `update/release_notes`; `release_summary` stays null). In the user's HA:
+      `update.bike_firmware`, `update.door_firmware`, `update.keys_firmware` (Door/Keys: 0x1286,
+      file 0x10030007, ImageTypeID 0xFFFF, nothing in the index)
+- [x] **The check path, end to end** (2026-11-18): Bike offer cleared → HA off →
+      `homeassistant.update_entity` (what the native button calls) → hub asks the app → app
+      "offered … file 8451" → HA on, latest 8451, within 15 s. The 6 h automation, triggered by
+      hand: same path
 - [x] **First device update: the S60ZBTPF, 1.0.2 → 2.1.3** (2026-11-18, Install pressed by the
-      user in HA): fetched, sha512 + header ok and staged in 2 s, image notify sent at 10:36:32.
-      **The plug didn't ask** after that notify (payload type 3: manufacturer, image type,
-      version); a jitter-only notify (type 0, the "ask") at 10:37:25 → its Query Next Image 64 ms
-      later, admitted, 0x1002 → 0x2103. Transfer 148864 bytes in 408 s (~10 % per 40 s), Upgrade
-      End success, restart; 60 s later version read: app 17, date 20260907, build "2.1.3", file
-      8451; offer dropped; its next query (file 0x2103) got nothing. Online and on throughout the
-      check. Fix: the offer's notify is jitter-only too (type 3 answered 0 of 1, type 0 4 of 4;
-      one type-3 frame lost by chance can't be ruled out). That fix is installed, not exercised
-      by a real offer yet
+      user in HA): fetched, sha512 + header ok and staged in 2 s. **The plug didn't ask** after
+      the image notify with payload type 3 (manufacturer, image type, version); a jitter-only
+      notify (type 0) → its Query Next Image 64 ms later, admitted. Transfer 148864 bytes in
+      408 s, Upgrade End success, restart; 60 s later: app 17, date 20260907, build "2.1.3",
+      file 8451; offer dropped; online and on throughout. Fix: the offer's notify is jitter-only
+      too (type 3 answered 0 of 1, type 0 4 of 4; one lost frame can't be ruled out)
 - [x] **The S60ZBTPF's late energy total: fixed by 2.1.3** (2026-11-18). On 1.0.2 the summation
-      stayed 0 through a whole charge and published ~70 Wh only after the load ended (2026-11-17
-      20:08–21:49, Time server present from 20:18, so not the Time server). On 2.1.3, a charge
-      from 17:03:35 at 86 W: HA `sensor.bike_energia` 0.082 → 0.094 kWh by 17:13:18 in 1 Wh
-      steps every ~40 s (1 Wh at 86 W = 42 s), i.e. the plug reports each watt-hour while
-      charging. Unplugged at ~17:21 during the charge: the total came back as 0.080 kWh (was
-      0.094): the plug keeps its counter in RAM and saves it now and then, so a power cut loses
-      the unsaved part (HA's total_increasing takes the drop as a reset, no double counting)
+      stayed 0 through a whole charge and published ~70 Wh only after the load ended (not the
+      Time server's doing). On 2.1.3 it rises in 1 Wh steps while charging (every ~40 s at 86 W).
+      Unplugged mid-charge, the total came back lower (0.094 → 0.080 kWh): the plug keeps its
+      counter in RAM and saves it now and then (HA's total_increasing takes the drop as a reset,
+      no double counting)
 - [x] **The S60ZBTPF after a power cut, and its power-on behaviour** (2026-11-18). Came back with
       the relay **off** (it was on), and the hub kept showing "on" for 5 min: no report after the
       restart, no announce seen, so the registry kept the old state (the hub's mistake, read
@@ -1103,31 +950,20 @@ For long tests without a serial cable: log on the board, download later.
     as a hidden built-in one takes over its entity id and history
   - `HA_MAX_ENT` 416 → 448; own entities count against it (32 devices × 8 own would not fit:
     the model stops adding at the limit). `max_uri_handlers` 56 → 64 (52 in use)
-- [x] **The Bike's precise readings** (2026-11-18, set up with the dialog): 0x0B04's power is in
-      whole watts and its current in 1/100 A; 0xFC11 has the same readings in mW, mA and mV
-      (survey above). Built-in Power draw, Voltage and Current hidden; own sensors with the
-      same names from 0xFC11: Power draw 0x7006 (÷1000, W, every 10 s, 0 while off), Current
-      0x7004 (÷1000, A, 10 s, 0 while off), Voltage 0x7005 (÷1000, V, 60 s), all class + state
-      class measurement; plus switches Network LED (0x0001) and Overload protection (0x7007).
-      Seen in HA's history under the same entity ids as before: 25.78 W / 0.216 A on, 0 / 0 at
-      the off (18:16:59.5), 27.45 W / 0.238 A on again (18:17:20): no stale reading while off
-- [ ] **SONOFF inching (auto-off), tried and removed** (2026-11-18). Built as `zb_set_auto_off`
-      (HA select "Auto-off", `/api/zb/set {"auto_off"}`, a select on the card): command 0x01 on
-      0xFC11 with manufacturer code 0x1286, payload `01 17 07 80 81 00 <seconds × 2, LE> 00 00
-      <XOR of the 10 bytes before>` (`80 00 …` = off), the same bytes as Zigbee2MQTT's. Set to
-      5 s at 18:16:17: the plug didn't switch itself off, and the "off" sent right after was
-      ignored (no change in HA's history at 18:16:18), so the command may leave the plug in an
-      odd state. Set back to off at 18:18:22. The plug can't be asked for its inching setting.
-      Code removed (user, 2026-11-18). Then compared with zigbee-herdsman-converters
-      (`src/devices/sonoff.ts`, `inchingControlSet`, master 2026-11-18): S60ZBTPF has it; same
-      payload, `protocolData` 0x01 with the bytes as `LIST_UINT8` (no length prefix), manufacturer
-      code 0x1286, endpoint 1. Sent again through `/api/zb/raw`: enable 5 s → status 0, disable →
-      status 0, and also status 0 without the manufacturer code (so acceptance proves nothing).
-      **Solved by an off → on test** (19:36, relay state read from the plug every second): mode
-      0x81 (Zigbee2MQTT's inching_mode "ON") = back **on** 5 s after each off (off 19:36:20 → on
-      19:36:25; a later on stayed on); mode 0x80 = **off** 5 s after each on (on 19:36:54 → off
-      19:37:00). The build had sent 0x81, so the auto-off never happened and the "off" at
-      18:16:18 was undone 5 s later. Disabled again afterwards, Bike left on
+- [x] **The Bike's precise readings** (2026-11-18, set up with the dialog): 0x0B04 gives whole
+      watts and 1/100 A; 0xFC11 has mW, mA and mV (survey above). Built-in Power draw, Voltage
+      and Current hidden; own sensors with the same names: Power draw 0x7006 and Current 0x7004
+      (÷1000, every 10 s, 0 while off), Voltage 0x7005 (÷1000, 60 s); switches Network LED
+      (0x0001) and Overload protection (0x7007). In HA under the same entity ids as before:
+      25.78 W / 0.216 A on, 0 / 0 at the off, no stale reading while off
+- **SONOFF inching, first attempt** (2026-11-18, removed): it sent mode 0x81 as "auto-off"; the
+      plug never switched itself off and an "off" was undone 5 s later. An off → on test (relay
+      read every second) showed **0x81 = back on N s after each off, 0x80 = off N s after each
+      on**. Frame as zigbee-herdsman-converters `inchingControlSet` (`src/devices/sonoff.ts`):
+      command 0x01 on 0xFC11, manufacturer code 0x1286, endpoint 1, bytes as `LIST_UINT8` (no
+      length prefix): `01 17 07 80 <mode> 00 <seconds × 2, LE> 00 00 <XOR of the 10 bytes
+      before>` (mode 0x00 = never). The plug answers status 0 even without the manufacturer
+      code, so acceptance proves nothing
 - [x] **Inching, rebuilt with both modes** (user, 2026-11-18): `zb_set_inching(device, mode,
       seconds)`: never (mode byte 0x00), turn off N s after each on (0x80), turn on N s after each
       off (0x81); 1–3599 s. For eWeLink devices (0xFC11 server, manufacturer code 0x1286 or Basic
@@ -1165,12 +1001,10 @@ For long tests without a serial cable: log on the board, download later.
   - the Devices page didn't redraw while anything in the cards had focus, so the
     clicked Re-interview button froze the cards. Now only a focused text field pauses
     it; Re-interview shows requested → re-interviewing → done
-- UI: three tabs since 2026-11-06 — Devices, Status (read-only: Wi-Fi, recovery
-  counters with the last disconnect reason in words, memory, system, firmware),
-  Settings (everything that changes something: Wi-Fi networks, firmware update,
-  log download, restart). Automations became the fourth tab in Phase 5; Settings also
-  holds Tailscale (Phase 4) and Motion (2026-11-08; moved to Devices as the hub's motion
-  sensor card 2026-11-15, user: "at the end of the day it's a device")
+- UI tabs: Devices (incl. the hub's motion sensor card), Automations (Phase 5), Status
+  (read-only: Wi-Fi, recovery counters with the last disconnect reason in words, memory, system,
+  firmware), Settings (everything that changes something: Wi-Fi networks, firmware update, log
+  download, restart, Tailscale, Home Assistant, time zone)
 - [x] Zigbee lock around every stack call from other tasks — audited 2026-11-06, none
       missing. All `ezb_*` calls in `zb_dev.c` (interview, enroll, bind/report,
       availability pings) are reached only from the Zigbee task (signal/ZCL/ZDO callbacks,
@@ -1270,49 +1104,33 @@ For long tests without a serial cable: log on the board, download later.
   (hub-internal DERP ping → pong measured flat at 4–7 ms)
 
 #### The "post-boot stall" was the dev machine (measured 2026-11-07)
-- Symptom: right after an OTA or restart, the UI and pings from the dev machine
-  stalled for 3–21 s at a time (logins of 4.6–9.8 s, TCP SYNs unanswered for 5 s,
-  up to 202 pings in a row lost), while the router and the phone (another Wi-Fi
-  client on the same AP) lost nothing in the same windows
-- Ruled out on the hub, each measured: lwIP core lock (longest hold 102 ms, sampler of
-  the holder every 50 ms), socket exhaustion (peak 9 of 24), CPU stalls (a priority-15
-  task never woke > 300 ms late), coex (802.15.4 back to default priorities 1.5 s
-  after boot)
-- Cause: **ARP flux on the dev machine**. It has Ethernet and Wi-Fi on
-  the same subnet with Linux's default `arp_ignore=0`, so both interfaces answer the
-  hub's "who-has <its Ethernet IP>" — Wi-Fi 68 ms after Ethernet — and lwIP keeps the last
-  answer. From then on the hub sends everything for that address to the laptop's Wi-Fi card
-  (power save on): 248 echo replies seen arriving on wlan0, outages until the entry
-  changes. Only after a boot (empty ARP table); never with the laptop's Wi-Fi off the
-  network (monitor mode: 0 outages in ~6 min, an OTA included)
-- Not a hub bug. Fix on the dev machine if it matters: `arp_ignore=1` + `arp_announce=2`,
-  or not both interfaces on the same subnet
+- Symptom: right after an OTA or restart, the UI and pings from the dev machine stalled for
+  3–21 s at a time (up to 202 pings in a row lost), while the router and the phone lost nothing
+- Ruled out on the hub, each measured: lwIP core lock (longest hold 102 ms), socket exhaustion
+  (peak 9 of 24), CPU stalls (none > 300 ms), coex (default priorities 1.5 s after boot)
+- Cause: **ARP flux on the dev machine**: Ethernet and Wi-Fi on the same subnet with Linux's
+  default `arp_ignore=0`, so both answer the hub's who-has for the Ethernet IP (Wi-Fi 68 ms
+  later) and lwIP keeps the last answer: the hub sends that address's traffic to the laptop's
+  power-saving Wi-Fi card. Only after a boot (empty ARP table). Not a hub bug; fix on the dev
+  machine if it matters: `arp_ignore=1` + `arp_announce=2`, or not both interfaces on one subnet
 - Diagnostics added while hunting it, kept: `lwIP core lock held N ms by <call>` (WARN,
-  ≥ 200 ms; normal holds are 50–100 ms) for every WireGuard call, a 50 ms sampler of the core-lock holder, a socket
-  census (`lwIP sockets in use: N of 24`, full list at ≥ 21), and a CPU-stall detector
+  ≥ 200 ms; normal holds are 50–100 ms) for every WireGuard call, a 50 ms sampler of the
+  core-lock holder, a socket census (`lwIP sockets in use: N of 24`, full list at ≥ 21), and a
+  CPU-stall detector
 
 #### A peer behind the same ISP: why IPv4 direct needs NAT-PMP (measured 2026-11-07)
-- Peer A (a container in another house, same ISP) never got a direct path. Sniffed on
-  peer A: its pings reached the hub; not one IPv4 packet from our network reached it
-- The ISP routes between its own customers internally: packets to peer A's public
-  <peer A's public IPv4> never reach the CGNAT (which sits at the ISP's exit; traceroutes show
-  only private hops to peer A's router, a public hop only toward 1.1.1.1). They
-  leave with our router's ISP-side address <router WAN 10.x> and whatever port the
-  router picked. peer A's router filters by exact address:port (shown with peer B:
-  replies from the port it sent to pass, another port of the same host is dropped),
-  so they were dropped
-- tailscaled on the dev machine asks the router for a NAT-PMP mapping and advertises
-  <router WAN 10.x>:41641 — that is why its IPv4 path "sometimes" worked (and IPv6
-  otherwise). Its frequent path switching: within a discovery round the IPv4 pong
-  arrives first and the IPv6 pong a moment later wins (tailscaled prefers IPv6 at
-  similar latency); new rounds start whenever the path expires after a pause
-- Now the hub maps UDP 51820 on the router (NAT-PMP, RFC 6886; 2 h lifetime, renewed
-  at half-life, retried every 10 min if the router doesn't answer) and advertises
-  <router WAN 10.x>:51820 as a "portmapped" endpoint (and in CallMeMaybe). peer A → hub
-  **direct, 10–27 ms, 15/15**, from both sides (was 120–220 ms via DERP). A 20-packet
-  raw test over the same path: 20/20
-- With a public IPv4 from the ISP (user plans to ask), the CGNAT disappears; NAT-PMP
-  stays useful (it makes our router's port predictable)
+- Peer A (a container in another house, same ISP) never got a direct path: its pings reached
+  the hub, no IPv4 packet from us reached it. The ISP routes between its own customers before
+  the CGNAT, so our packets arrive from our router's ISP-side address <router WAN 10.x> with
+  whatever port the router picked, and peer A's router filters by exact address:port
+- tailscaled on the dev machine gets a NAT-PMP mapping and advertises <router WAN 10.x>:41641:
+  why its IPv4 path "sometimes" worked (IPv6 otherwise; at similar latency it prefers IPv6)
+- Now the hub maps UDP 51820 on the router (NAT-PMP, RFC 6886; 2 h lifetime, renewed at
+  half-life, retried every 10 min) and advertises <router WAN 10.x>:51820 as a "portmapped"
+  endpoint (and in CallMeMaybe): peer A → hub **direct, 10–27 ms, 15/15**, both sides (was
+  120–220 ms via DERP)
+- With a public IPv4 from the ISP (user plans to ask) the CGNAT goes; NAT-PMP stays useful (a
+  predictable port)
 
 #### Access mode: "Tailnet only, no password" (user request; built 2026-11-07)
 Offered in the UI (Settings → Tailscale) once Tailscale is connected. Code:
@@ -1341,27 +1159,20 @@ Offered in the UI (Settings → Tailscale) once Tailscale is connected. Code:
 - [x] Who on the tailnet can reach it is decided by Tailscale ACLs (README says so). **Not
       true until 2026-11-18**: microlink had no packet filter, so any peer in the hub's netmap
       reached any port (in this mode without a password). Enforced since (below)
-- [x] Verified 2026-11-07:
-  - forged TCP SYNs from a LAN host (scapy, Ethernet frames straight to the hub's MAC)
-    to <tailnet IP>:80: 0 of 3 answered, `forged_dropped` 3; control SYNs to the LAN
-    IP: 3 of 3 answered. (Not run: the same test with the hook removed)
-  - switch on: from the LAN → 409; over the tailnet with a wrong password → 401;
-    with the right one → on
-  - in the mode: LAN port 80 reset before any response (curl exit 56); mDNS name
-    gone; over the tailnet `/api/session` authed and `/api/status` 200 without a
-    cookie; from peer A (another house) the same, UI page 200
-  - `flash.sh --ota` with no `--host`: `.local` doesn't answer → tailnet name, login
-    without password, upload 22.8 s over the tunnel, confirmed; mode kept after reboot
-  - `flash.sh --prov-only --lan-access`: mode off, LAN + password and mDNS back
+- [x] Verified 2026-11-07: forged TCP SYNs from a LAN host (scapy, frames straight to the hub's
+      MAC) to <tailnet IP>:80: 0 of 3 answered, `forged_dropped` 3; to the LAN IP 3 of 3. Switch
+      on: from the LAN → 409, wrong password → 401, right one → on. In the mode: LAN port 80 reset
+      before any response, mDNS gone, over the tailnet `/api/status` 200 without a cookie (also
+      from peer A). `flash.sh --ota` with no `--host` → tailnet name, no password, upload 22.8 s,
+      mode kept after reboot. `flash.sh --prov-only --lan-access`: mode off, LAN + password and
+      mDNS back
 
 #### Security update from upstream (2026-11-18)
-Library check (user: "check if ANY of the libraries we use have updates"): ESP-IDF v6.1.1 (same
-gcc, `esp-15.2.0_20251204`; newer crosstool releases exist but IDF doesn't recommend them),
+Library check (user: "check if ANY of the libraries we use have updates"): ESP-IDF v6.1.1,
 wireguard-lwip advisory **GHSA-7grw-r329-8g8c** (2026-11-10), and microlink 207 commits past our
-base (216da33, 2026-03-17) including a release audit. Up to date then: esp-zigbee-lib 2.1.0, mdns
-1.15.1, cJSON 1.7.19~2, littlefs 1.23.1, Lua 5.5.1, CodeMirror packages, esbuild, Python 3.14.10,
-uv 0.13.9, Alpine 3.24; ESPHome 2026.11.0 still API 1.19. Ported by hand into our fork (security
-first, then robustness; feature commits like cellular, subnet router, OTA, Ethernet skipped):
+base (216da33, 2026-03-17) including a release audit; everything else was current. Ported by hand
+into our fork (security first, then robustness; feature commits like cellular, subnet router,
+OTA, Ethernet skipped):
 - [x] **WireGuard (GHSA-7grw)**, `wireguard.c` and the refc crypto patched as is, `wireguardif.c`
   by hand: the replay check runs right after authentication and before the endpoint or any state
   moves, keep-alives included (ours also skipped it for keep-alives); a cookie reply doesn't move
@@ -1436,36 +1247,20 @@ Midea integration (HA 2026.8, local polling); revisit only if one of those shows
 The user's Ariston is a water heater (cloud only). Typing device IPs by hand in HA would be
 fine for the user, so missing discovery is no blocker if a local-only device comes along.
 
-Findings, in case it comes back:
-- **Feasible**: microlink sends `Hostinfo` (4 places in `ml_coord.c`), where
-  `RoutableIPs` advertises routes (verify against tailscaled before relying on it). lwIP has
-  `CONFIG_LWIP_IP_FORWARD` + `CONFIG_LWIP_IPV4_NAPT` with `ip_napt_enable_netif()` on the
-  WireGuard netif; that netif is a /10, so replies route back; wireguard-lwip only checks a
-  peer's *source* address
-- **Doesn't give discovery**: mDNS/SSDP/broadcast don't cross Tailscale, so the remote HA
-  could reach devices by IP but never auto-discover them
-- To handle if built: route approval in the admin console (or `autoApprovers`); HA
-  Tailscale add-on needs `accept_routes: true` (off by default); prefer per-device /32
-  routes (least access, and a /24 clashes if the remote LAN uses the same subnet); drop
-  packets arriving on Wi-Fi that aren't for the hub, or LAN hosts could reach the tailnet
-  through it; esp-lwip NAPT has no MSS clamping (WireGuard MTU 1280); NAPT table defaults
-  to 512 entries (~16 KB); forwarding costs CPU on the lwIP/WireGuard path, so Zigbee
-  first: rate-limit
+Findings, in case it comes back: feasible (`Hostinfo.RoutableIPs` in `ml_coord.c`, to verify
+against tailscaled; lwIP `CONFIG_LWIP_IP_FORWARD` + `CONFIG_LWIP_IPV4_NAPT` with NAPT on the
+WireGuard netif) but no discovery (mDNS/SSDP don't cross Tailscale). If built: route approval or
+`autoApprovers`; HA's Tailscale app needs `accept_routes: true`; per-device /32 routes; drop
+packets from Wi-Fi that aren't for the hub; no MSS clamping in esp-lwip NAPT (MTU 1280); NAPT
+table 512 entries (~16 KB); forwarding costs CPU on the WireGuard path, so rate-limit (Zigbee
+first)
 
 ### Phase 5 — Automation (Lua 5.5) (built and mostly verified 2026-11-07; boot-loop guard, RGB LED, new pins, buzzer endurance 2026-11-08; router-off test pending)
 
-**Tests** (user: "tests are last"; the open ones are under Still to do):
-- [x] `zb.on` firing on a real door change: `t_door` logged `Door open=true` → `false`
-  (with `zb.get` agreeing) on 2026-11-07 18:33 and 2026-11-08 00:53
-- [x] then a restart: the door's last state must come back (`devices.json` persistence).
-  OTA restart 2026-11-08: `t_door` printed `Door open=false` at start, before any report
-  (the boot before: `Door open=nil`). Keys stays `nil` until it reports once
-- [x] buzzers audible with `gpio.pattern` (the user listens): `t_buzz` on the hub, both
-  buzzers (IO5/IO27, IO6/IO8), full 10 s alarm, 0 resets, heard (2026-11-08; see Phase 1b
-  follow-up — the first try reset-looped the hub with the old IO5 → GND seating)
-- [x] UI on the phone: Automations layout (Secrets/GPIO moved there, wrapping rows), the
-  CodeMirror editor (typing, completion, error line on Save), Settings → Time zone
-  (user, 2026-11-08)
+**Tests** (user: "tests are last"; the open ones are under Still to do): `zb.on` on real door
+changes (`t_door`, 2026-11-07/08); the door's state back after an OTA restart, before any report
+(Keys stays `nil` until it reports once); UI on the phone (Automations layout, the CodeMirror
+editor, Settings → Time zone; user, 2026-11-08). Buzzers: Phase 1b and "Buzzer endurance" below.
 
 Built in addition to the list below: `zb.devices()`, `timer.cancel(id)` (also cancels
 cron), timers by global function name (survive a restart), `json.encode/decode`,
@@ -1494,15 +1289,10 @@ has no runtime scripting (YAML compiled to C++), so nothing to borrow there.
   2026-11-08: the door's state was back after an OTA restart, before any report). Side effect:
   the first report after a boot no longer counts as a change unless the value differs
   - `zb.on(device, attr, fn)` — state change triggers
-  - `zb.get(device, attr)`. No `zb.set` yet: none of the paired devices can be commanded.
-    In principle scripts set devices (user, 2026-11-08); `zb.set` comes with the first
-    device that takes commands (built 2026-11-17 with the first plug, Phase 3)
+  - `zb.get(device, attr)`; `zb.set` / `zb.toggle` since the first plug (2026-11-17, Phase 3)
   - `timer.after(s, fn)`, `timer.every(s, fn)`, `cron("0 7 * * 1-5", fn)`
   - `state.get/put(key, value)` — small persistent KV for scripts
-  - **HTTP requests** (user request: call an Alexa skill URL that sounds the
-    alarm, instead of or together with the buzzer). Typical target: a
-    third-party Alexa skill / routine trigger that gives an HTTPS URL with a
-    token in it; calling it runs an Alexa routine (alarm sound, announcement)
+  - **HTTP requests** (user request; first used for an Alexa routine trigger URL)
     - `http.request{url=, method="GET"|"POST"|"PUT", headers={}, body= | json={},
       timeout=10, retry_for=0, on_done=function(status, body) end}`
       plus shorthands `http.get(url, opts)` / `http.post(url, body, opts)`
@@ -1535,9 +1325,7 @@ has no runtime scripting (YAML compiled to C++), so nothing to borrow there.
       Played by C on a precise timer (30–40 ms steps would jitter if Lua timed them),
       non-blocking; `gpio.stop(pins)` ends it. The alarm from Phase 1b is the built-in
       example. A buzzer's ground may be a second pin driven low (Automations → GPIO), set as
-      "ground for <output>" (built and verified 2026-11-08 with the RGB LED item; the first
-      build had no link, only "ground (always low)").
-      Defaults from Phase 1b: drive strength 3, 2 s cap per pulse
+      "ground for <output>". Defaults from Phase 1b: drive strength 3, 2 s cap per pulse
   - **Network state** (user request 2026-11-07): `net.online()` (Wi-Fi associated with
     an IP, now) and `net.on("up"|"down", fn)`, so a script can change what it does
     when the uplink is gone (e.g. a longer local alarm when Alexa can't be reached)
@@ -1561,56 +1349,31 @@ has no runtime scripting (YAML compiled to C++), so nothing to borrow there.
     every output it owned goes low and any beep/tone stops — a crashed script
     must never leave a buzzer screaming
   - the UI GPIO page shows each enabled pin's state and owning script
-- [x] **RGB LED on IO27** (user request 2026-11-08; built and verified 2026-11-08). The board's LED between the USB ports
-      is an addressable WS2812-type LED on IO27 (WS2812B-0807 per the schematic). **It takes
-      R, G, B order**, not the usual WS2812B G, R, B: GRB showed red for green (user). Values
-      go out as given, no white balance (equal values look slightly bluish; user decision:
-      scripts balance it themselves). Verified on the hub: red → green → blue → off, mixed
-      colours, fail-safe off when the owning script errors, off after a crash reboot (was
-      red), a colour requested during a buzzer pattern stays pending and shows when it
-      ends, the "ground for" link (gnd1 → buzzer1, gnd2 → buzzer2) and its validation. It latches its colour
-      until the next frame or power-off. IO27 is also buzzer 1's ground (+ IO5, − IO27), so
-      they share the pin. Design (user, 2026-11-08):
-  - **Lua never sees IO27 as a pin.** Ground is a setting (Automations → GPIO, pin 27 =
-    "ground"), held low by C from boot; `gpio.write(27, …)` is an error like any ground pin.
-    The LED is its own API with no pin number: `led.set(r, g, b)`, `led.off()`
-  - **`led.claim()`**, same rules as GPIO claims: one script owns the LED; any `led` call at
-    top level claims it, `led.claim()` for a script that uses the LED only in handlers; a
-    second script gets a conflict error at Save, and a handler can't claim it later
-  - **The LED is not between IO27 and ground**: WS2812 = power + ground from the board,
-    data-in on IO27 (draws ~nothing). As a ground IO27 is steady low = "no data", the LED
-    keeps its colour. A frame = 24 high/low pulses (~30 µs, IO27 not a ground) + ≥ 50 µs low
-    (latch, a ground again) ≈ 80 µs
-  - **C arbitrates the pin** (nothing hard-coded to IO5, any user's wiring):
-    - a ground pin's setting names the output(s) it is the ground for (e.g. pin 27 = "ground
-      for buzzer1"). For a frame, C needs those outputs low, switches them to **input**
-      (not driven, no pull) for the ~80 µs, sends the frame, drives them low again. With
-      the + leg undriven no current can flow through the buzzer either way, whatever IO27
-      does (today's LED test ran exactly like that: IO5 was an input). Without the
-      release, IO5 low + IO27 pulsing high = the buzzer in reverse for < 1 µs per pulse
-      (unmeasured)
-    - fallback when a ground pin names no output: treat **every** configured output as
-      possibly wired to it — all must be low, all released for the frame. Never wrong,
-      only slower (an unrelated output held high, e.g. a relay, delays the LED)
-    - an output that has to be low but is high (pattern, beep, tone, `gpio.write(…, 1)`):
-      the colour is stored and sent as soon as they are all low. `led.set` never blocks
-  - **Fail-safe in C**: when the owning script stops (error, timeout, OOM, disabled,
-    deleted), C sends "off" in the same path that drives its outputs low and stops its
-    buzzers (deferred to the end of another script's pattern if one is playing). C also
-    sends "off" once at every boot: the LED keeps its colour through a reset, only power-off
-    clears it, so after a crash or watchdog reboot it would stay on. If the hub itself
-    crashes nothing can send a frame; the boot-time "off" clears it ~1 s later
-- [x] **Time without Wi-Fi** — the RTC keeps the time through soft resets, panics and
-      watchdog reboots, so the clock is valid at once after them (seen: after the panic
-      reset on 2026-11-07, cron fired at 15:25 before Wi-Fi was up). Only a power-off loses
-      it; then cron waits for SNTP and the Automations page says "clock not set". **The
-      last-known-time-in-NVS idea is dropped**: after a power-off it would be wrong by the
-      time the hub was off, which is exactly the "fires at the wrong time" this rule forbids.
-      Original text: event triggers and `timer.*` need no clock and always
-      work. `cron` needs wall time: SNTP when online; the RTC keeps counting through
-      Wi-Fi outages; last known time saved to RTC memory + NVS so a soft reset
-      with no uplink keeps an approximate clock. Cron jobs report "clock unset"
-      in the UI rather than firing at wrong times
+- [x] **RGB LED on IO27** (user request; built and verified 2026-11-08): the WS2812-type LED
+      between the USB ports (WS2812B-0807 per the schematic) **takes R, G, B order**, not the
+      usual G, R, B (GRB showed red for green). Values go out as given, no white balance
+      (user: scripts balance it). It latches its colour until the next frame or power-off.
+      Verified: colours, fail-safe off when the owning script errors, off after a crash
+      reboot, a colour requested during a buzzer pattern shown when it ends, the "ground for"
+      link and its validation. Design (user):
+  - **Lua never sees IO27 as a pin**: it is buzzer 1's ground (a setting, held low by C from
+    boot; `gpio.write(27, …)` is an error like any ground pin). The LED has its own API:
+    `led.set(r, g, b)`, `led.off()`, and `led.claim()` with the same rules as GPIO claims
+  - the LED takes power and ground from the board; IO27 is only data-in. Steady low = no data,
+    the colour stays. A frame ≈ 80 µs (24 pulses ~30 µs + ≥ 50 µs low latch)
+  - **C arbitrates the pin**: a ground pin names the output(s) it is the ground for; for a
+    frame those must be low, are switched to **input** (undriven, so no current through the
+    buzzer either way) for the ~80 µs, then driven low again. A ground naming no output
+    releases **every** configured output (never wrong, only slower). If one is high (pattern,
+    beep, tone, `gpio.write(…, 1)`), the colour is sent once all are low; `led.set` never blocks
+  - **fail-safe**: when the owning script stops, C sends "off" in the same path that drives its
+    outputs low (after another script's pattern if one plays), and once at every boot (the LED
+    keeps its colour through a reset)
+- [x] **Time without Wi-Fi** — event triggers and `timer.*` need no clock. The RTC keeps the time
+      through soft resets, panics and watchdog reboots, so cron works at once after them (seen:
+      after the panic reset on 2026-11-07, cron fired at 15:25 before Wi-Fi was up). Only a
+      power-off loses it; then cron waits for SNTP and the Automations page says "clock not set".
+      No last-known time in NVS: after a power-off it would be wrong by the time the hub was off
 - [x] Engine survives a script crash: one script's error/timeout/OOM disables that
       script only; the engine task and other scripts keep running. Verified: endless loop
       stopped at 1000 ms, OOM at 256 KB, C-stack overflow as a Lua error, others unaffected.
@@ -1621,7 +1384,7 @@ has no runtime scripting (YAML compiled to C++), so nothing to borrow there.
       in a reset loop — Zigbee is the top priority. Found the hard way: `t_buzz` played at
       start, a loose buzzer reset the chip (`RTC_PWR_GLITCH`) ~1.7 s into every boot, and
       `s_rtc_run` didn't catch it because the pattern runs in C after the script's top
-      level has returned (Phase 5 findings 2026-11-08). Two layers:
+      level has returned (Phase 1b follow-up). Two layers:
   - **Buzzer marker**: whenever a pattern, beep or tone is playing, a marker in RTC memory
     names the owning script(s); cleared when the last one stops. At boot, if the reset was
     abnormal and the marker is set, that script is **disabled** (persisted, like
@@ -1629,16 +1392,12 @@ has no runtime scripting (YAML compiled to C++), so nothing to borrow there.
     script's buzzer was playing". Abnormal = power glitch, CPU lockup, brownout, panic,
     interrupt/task watchdog. Normal = power-on, the RST button/serial reset, `esp_restart()`
     (OTA, planned reboots, the Wi-Fi watchdog's reboot)
-    - first check whether RTC memory survives an `RTC_PWR_GLITCH` reset on the C5 (the
-      reset wipes more than a panic does). If it doesn't, the marker goes to NVS, written
-      by the automation task when a pattern starts (alarms are rare, so the flash wear is
-      negligible) — never from the esp_timer callback
-  - **Safe mode**: a counter of abnormal resets that happened less than 60 s after boot
-    (RTC memory, or NVS if RTC doesn't survive), cleared once the hub has run 60 s. At 3 in
-    a row the engine **starts no scripts** this boot (nothing disabled, nothing deleted):
-    UI banner "Safe mode: the hub reset 3 times in a row soon after starting; scripts were
-    not started", with "Start scripts" and the last reset reasons. Zigbee, Wi-Fi, web and
-    Tailscale start as always — they already come up before scripts
+    - whether RTC memory survives a real `RTC_PWR_GLITCH` is unknown (Still to do; fallback:
+      the marker in NVS, written by the automation task when a pattern starts)
+  - **Safe mode**: a counter (NVS) of abnormal resets less than 60 s after boot, cleared once
+    the hub has run 60 s. At 3 in a row the engine **starts no scripts** this boot (nothing
+    disabled or deleted): UI banner with "Start scripts" and the last reset reasons. Zigbee,
+    Wi-Fi, web and Tailscale start as always
   - neither layer changes Zigbee's boot order or blocks it: both run inside the engine's
     start, after the device registry is loaded
   - **Tests**, each verified from the serial log and the UI:
@@ -1660,16 +1419,14 @@ has no runtime scripting (YAML compiled to C++), so nothing to borrow there.
       OTA restarts use the same `esp_restart()` path as Settings → Restart
 - [x] **Buzzer endurance on the hub** (user, 2026-11-08), buzzers held by the case (legs 2
       holes apart, IO5/IO27 + IO6/IO8), serial captured:
-  - [x] 50 alarm rounds back to back (the Phase 1b standard): 0 resets — see the next item
-  - [x] the same with Zigbee traffic — **passed 2026-11-08 with three buzzers** (buzzer 3 =
+  - [x] 50 rounds with Zigbee traffic — **passed 2026-11-08 with three buzzers** (buzzer 3 =
     + IO2 / − IO0 added; GPIO config `buzzer3`=2, `gnd3`=0 "ground for buzzer3"), a harsher
     pattern than the alarm: 2 s rounds of a 30 ms A→B→C chase, all three stuttering 25/25 ms,
     rotating pairs 50 ms, all three on 400 ms, 60 ms off; 50 rounds (100 s). The user flipped
     the Keys sensor during the first ~65 s: **62 changes received, strict open/closed
     alternation, 0 repeats** (each also seen by `t_door`); **0 resets** (uptime 849 → 992 s
-    unbroken, 150 s serial capture with no WARN/ERROR). The first item (50 rounds, 0 resets)
-    is covered by this run. Heap afterwards: 69 KB internal free, lowest since boot 30 KB
-    (Phase 5's 37–40 KB was the engine with no scripts)
+    unbroken, 150 s serial capture with no WARN/ERROR). Heap afterwards: 69 KB internal free,
+    lowest since boot 30 KB
   - [x] the same with Wi-Fi load — **passed 2026-11-08**: the 3-buzzer chime, 50 rounds,
     while the dev machine downloaded `cm.js` over the tailnet in a loop (163 × 120 KB = 19.6 MB,
     0 failed) and pinged the LAN IP every 50 ms (2471/2471, avg 21.6 ms, max 93 ms): **0
@@ -1684,10 +1441,7 @@ has no runtime scripting (YAML compiled to C++), so nothing to borrow there.
     MBs). Lua highlighting, search, bracket matching, completion of the hub's API. Theme =
     only background, text, font, gutter and syntax colours from the page's CSS variables;
     everything else is CodeMirror's own light or dark default, chosen by the page's mode
-    and switched live with the toggle / the system (2026-11-08: the theme had been
-    declared light, so CodeMirror's light defaults — black cursor, near-white selection,
-    light search panel — showed in dark mode; per-part overrides were tried, then removed
-    for this). Sources + pinned versions in
+    and switched live with the toggle / the system. Sources + pinned versions in
     `tools/codemirror/` (`build.sh` → `components/web/ui/cm.js`, committed; npm cache and
     `node_modules` under `.esp/`), so the firmware build needs no Node. **120 KB gzipped**
     (view 177 KB + state 46 KB minified are most of it; search + autocomplete ~15 KB gz).
@@ -1701,22 +1455,13 @@ has no runtime scripting (YAML compiled to C++), so nothing to borrow there.
       request: a clear location), compiled into `app.js` at build time, offered in the editor;
       none is stored on the hub until saved (door opens → buzzer + Alexa URL with `retry_for`; weekday-morning
       `cron` that logs which doors are still open; `morning-check.lua` not run yet: Still to do)
-  - [x] `door-alarm.lua` (door names changed to Door/Keys) verified 2026-11-08: Keys opened →
-    alarm on buzzers 1 + 2 at once, routine URL (virtualsmarthome.xyz URL Routine Trigger,
-    `response=json`, stored as secret `alexa_alarm_url`) → HTTP 200 in 1.5–2.7 s from the hub
-    (0.22 s from the dev machine: the hub pays a full TLS handshake), Alexa ran the routine
-    (user). Each opening restarts the alarm and calls the URL again (3 calls in 13 s); the
-    keys alarm (5b) calls once per alarm. The JSON reply carries `"triggerActivationStatus": "success"`.
-    The trigger is a doorbell-type device in Alexa, so Alexa also announces "<trigger> ha
-    rilevato un visitatore"
-    Changed the same day (user): the alarm plays while a door is open (pattern capped at
-    the engine's 10 min, now on all three buzzers `buzzer1`/`buzzer2`/`buzzer3` with the
-    3-buzzer pattern) and `gpio.stop()` ends it when the last open door closes; Alexa is
-    called once per alarm start, not on a second door opening. Verified: 4 open/close cycles
-    on Keys (open 1–5 s), alarm off the moment Keys closed, each start → HTTP 200 in
-    1.6–1.9 s; works "perfectly" (user). Not exercised: two doors at once, an alarm past
-    10 s (Still to do). A door reopened right after closing starts a new alarm and a new Alexa
-    call (two calls 2 s apart); the keys alarm (5b) holds repeat calls off for 30 s
+  - [x] `door-alarm.lua` verified 2026-11-08: the alarm plays on all three buzzers while a door is
+    open (pattern capped at the engine's 10 min) and stops when the last open door closes; the
+    routine URL (secret `alexa_alarm_url`, deleted from the hub 2026-11-18) is called once per
+    alarm start → HTTP 200 in 1.5–2.7 s from the hub (0.22 s from the dev machine: the hub pays
+    a full TLS handshake), and Alexa ran the routine. 4 open/close cycles on Keys: alarm off the
+    moment Keys closed, "perfectly" (user). A door reopened right after closing starts a new
+    alarm and a new call
   - [x] `keys-alarm.lua`: the user's alarm, see Phase 5b
 
 #### Phase 5 findings (2026-11-07)
@@ -1743,16 +1488,6 @@ has no runtime scripting (YAML compiled to C++), so nothing to borrow there.
 - App image 2.0 MB (50 % of a slot); UI 19.1 KB gzipped
 
 #### Phase 5 findings (2026-11-08)
-- **A buzzer script reset-looped the hub** (`t_buzz`, saved enabled, played at start):
-  `RTC_PWR_GLITCH` ~1.7 s into every boot. The crash guard (`s_rtc_run`, script disabled at
-  the next boot) didn't catch it: the script's top level had already returned, the pattern
-  runs in C. Cause: loose buzzer legs (Phase 1b follow-up); fixed by the new pins.
-  The boot-loop guard below now stops such a loop (built and tested 2026-11-08)
-- **IO15 was on the allowed pin list** and crashes the chip (PSRAM chip select): removed
-  from `auto_gpio.c`, the UI, the probe, README
-- **The GPIO config had no "ground for …" link**: the plan said "ground for …" on
-  2026-11-07, the build made it "ground (always low)" with nothing linked, and the GPIO
-  item was ticked anyway. Built 2026-11-08 with the RGB LED (config field `for`, UI choice)
 - **Two failed OTA trials** (2026-11-08), both rolled back by the bootloader as designed:
   1. stack overflow on the main task (3.5 KB): a 2 KB config buffer on its stack in
      `agpio_init` → heap corruption → crash. Buffers moved to the heap
@@ -1770,30 +1505,20 @@ has no runtime scripting (YAML compiled to C++), so nothing to borrow there.
 ### Phase 5b — The user's own alarm script (user request 2026-11-07; built and verified 2026-11-08, router-off test pending)
 Built on Phase 5, before Home Assistant: it runs entirely on the hub, so it needs
 nothing from Phase 6.
-- [x] **The script is the keys alarm** (`examples/keys-alarm.lua`, installed on the hub as
-      `keys-alarm` 2026-11-08; replaces the `away`-based version, which missed lockouts even
-      with one person). Door + Keys tap + Wi-Fi motion, nothing remembered between openings:
-      - Door opens ≤ 60 s after a Keys tap (`KEYS_WINDOW`; M1 accepted at 60 s): silent, and
-        the tap is used up
-      - Door opens and `motion.moved(62, 2)` is false (nothing moved in the minute before,
-        the last 2 s left out as the opening itself): silent, coming home
-      - anything else, `nil` (no motion signal) included: alarm — 3 buzzers + Alexa at once,
-        10 s (5 rounds), stopped by a Keys tap or the Door closing; a tap changes nothing else.
-        Alexa called the moment the alarm starts (F12; since 2026-11-18 through the "Allarme"
-        binary sensor in HA, below), but not again within 30 s: calling it
-        on every alarm was "too eager" (user, 2026-11-08), as the earlier script's 30 s did
-      - `STILL_S` = 60 s and `GAP_S` = 2 s (the last 2 s before the opening left out: the door
-        and the person at it move the Wi-Fi signal themselves): both decided by the user
-        (2026-11-17, F10). Longer `STILL_S` = fewer silent openings (safer), more homecoming
-        alarms when someone moved inside shortly before
+- [x] **The script is the keys alarm** (`examples/keys-alarm.lua`, installed as `keys-alarm`
+      2026-11-08; its header states the rules): Door + Keys tap + Wi-Fi motion, nothing
+      remembered between openings. Door opens ≤ 60 s after a Keys tap (`KEYS_WINDOW`) → silent,
+      the tap used up; nothing moved inside in the minute before (`motion.moved(62, 2)` false) →
+      silent, coming home; anything else, no motion signal included → alarm: 3 buzzers for 10 s,
+      stopped by a tap or the Door closing, and "Allarme" in HA (below) at most once per 30 s
+      (every alarm was "too eager", user). `STILL_S` = 60 s, `GAP_S` = 2 s (the door and the
+      person at it move the signal themselves): user, 2026-11-17 (F10); a longer `STILL_S` means
+      fewer silent openings, more homecoming alarms
 - [x] Lua API for it: `motion.moving()` and `motion.moved(from_s, to_s)` (10 min of history,
       one flag per 500 ms; movement anywhere in the window → true even where part of it
       wasn't seen; otherwise any unseen part → nil). Verified with a throwaway script:
       true/false/nil as expected, bad windows raise an error
-- [x] **Buzzers always**, Alexa in addition (user decision 2026-11-08). Until 2026-11-18 the
-      routine URL was a virtualsmarthome.xyz URL Routine Trigger (`alexa_alarm_url`); its reply
-      `"triggerActivationStatus": "success"` meant the service accepted it, **not** that an
-      Echo played, and Alexa also announced it as a doorbell visitor
+- [x] **Buzzers always**, Alexa in addition (user decision 2026-11-08)
 - [x] **Alexa through Home Assistant (user, 2026-11-18)**, replacing the third-party skill:
       the script publishes `ha.binary("Allarme", …, {device_class = "safety"})`, defined false
       at load (a new entity's first value never reaches HA), on for 30 s from an alarm start
@@ -1802,24 +1527,20 @@ nothing from Phase 6.
       then restored, because every remote volume change makes the Echo beep). Verified: the
       reminder plays, no chime at max volume, restore after 8 s. Trade-off accepted: HA down or
       router off → buzzers only; nothing is retried. Secret `alexa_alarm_url` deleted
-- [x] User, 2026-11-08: open without a tap → alarm; tap then open → silent. (The old script
-      did the same; Alexa was called on every alarm, so the 30 s cooldown went back in)
-- [x] What the old script got wrong, verified by the user on hardware (2026-11-08): come home
-      after more than a minute with nobody inside → silent; tap to stop an alarm, close, later
-      open without a tap → alarm; tap, open, don't go out, close, later open without a tap →
-      alarm
-- [x] The alarm stopped by closing the door, and by a tap (user, 2026-11-08)
+- [x] Verified by the user on hardware (2026-11-08): open without a tap → alarm; tap then open →
+      silent; come home after more than a minute with nobody inside → silent; tap to stop an
+      alarm, close, later open without a tap → alarm; tap, open, don't go out, close, later
+      open without a tap → alarm; the alarm stops when the door closes, and on a tap
 
 #### Keys alarm (`examples/keys-alarm.lua`): failure decisions (user, 2026-11-08)
 Setup: "Door" contact sensor; "Keys" contact sensor on the inside of the door, a magnet on
-the one key; tapping the key on "Keys" = "I'm leaving with it". No hardware on the market
-tracks where the key is (user), so the hub never knows it: every wrong guess must be an
-alarm, never silence. No procedures: nobody does anything except tap when leaving with the
-key. The design (built as `keys-alarm.lua`): a Door opening is silent only after a Keys tap within the window,
-or when the house was still (Wi-Fi sensing, CSI) for a set time before it (coming home);
-anything else sounds the alarm. Every alarm is the same (user): full alarm (3 buzzers,
-Alexa at once) for 10 s, stopped earlier by a Keys tap or the door closing; the tap only
-stops it and changes nothing else.
+the one key; tapping the key on "Keys" = "I'm leaving with it". The hub never knows where the
+key is (Phase 5c would ask Home Assistant), so every wrong guess must be an alarm, never
+silence. No procedures: nobody does anything except tap when leaving with the key. A Door
+opening is silent only after a Keys tap within the window, or when the house was still for a
+set time before it (coming home); anything else sounds the alarm. Every alarm is the same
+(user): 3 buzzers + Alexa for 10 s, stopped earlier by a Keys tap or the door closing; the tap
+only stops it and changes nothing else.
 - Accepted:
   - M1: tap, key put down, out within the window (window may be 60 s)
   - M6: a buzzer unplugged or broken
@@ -1831,19 +1552,24 @@ stops it and changes nothing else.
   - F9: something moving in the empty house → homecoming alarms
 - Accepted only on conditions:
   - F2: B leaves while A has the key → alarm: only if it stops when the door closes
-    **and** the hub guarantees A has the key and it isn't in the house
-  - F3 (A leaves the key for B, B at home), F4 (delivery, looking out), F5 (second person
-    let in by the first) → alarm: only if the tap that silences it causes no further problem.
-    Met: a tap during an alarm only stops it (`keys-alarm.lua`), it doesn't open a window
-  - F2's condition can't be met (the hub never knows where the key is): Still to do
+    **and** the hub guarantees A has the key and it isn't in the house. The second part can't
+    be met by the hub alone; Phase 5c meets it when HA confirms the key is away
+  - F3 (A leaves the key for B, B at home), F5 (second person let in by the first) → alarm:
+    only if the tap that silences it causes no further problem. Met: a tap during an alarm only
+    stops it (`keys-alarm.lua`), it doesn't open a window
+- Not accepted:
+  - F4: B opens the door (to go out or look out) while A is away with the key → alarm, and B
+    can't tap (the key is with A). Never accepted (user, 2026-11-22; it was listed here with F3
+    and F5 by mistake). Phase 5c
 - Rejected:
   - F12: delaying the Alexa call. Alexa is called the moment the alarm starts
 - Decided:
   - F10: the house must be still for 60 s before an opening counts as coming home, the last
     2 s before it left out (user, 2026-11-17; `STILL_S`, `GAP_S`)
-- Open:
-  - M2: Wi-Fi sensing misses a walk to the door → decided by the sensing test
-  - F11: the person coming home seen on the landing before opening → alarm
+- Tested, doesn't happen (user, reported 2026-11-22):
+  - M2: Wi-Fi sensing misses a walk to the door: the sensing test saw the walks
+  - F11: the person coming home seen on the landing before opening → alarm: being on the
+    landing didn't count as movement inside
 - Accepted as long as a natural action resets everything to normal (rule for every
   failure, user): M3 (still by the door for long, out within 3 s of moving), M4 (Door
   report lost, sensor offline or flat), M5 (hub down or script disabled). The design keeps
@@ -1882,33 +1608,65 @@ removed at the user's request once the live test below was convincing.
 - [x] both calibration buttons used by the user: learned threshold **798** (geometric mean of
   the two levels; the individual levels aren't exposed), next to the hand-picked 800
 
+### Phase 5c — Where the key is: a Find Hub tracker through Home Assistant (planned 2026-11-22; waits for the Pixel Tag in the EU)
+Goal: meet F2's second condition ("the hub guarantees A has the key and it isn't in the house")
+and silence F4. A Google Find Hub tracker on the key; Home Assistant knows where it is and where
+A's phone is; the hub asks HA one question. Researched 2026-11-22, nothing built.
+- **Hardware**: Google Pixel Tag (Find Hub, UWB, $29.99), sold since 2026-11-11 in 8 countries,
+  none in the EU (the UK is the only European one); a leak of 2026-11-17 says Europe "pretty
+  soon", nothing announced. The user buys one when it is sold here
+- **HA side**: `googlefindmy` (HACS, BSkando/GoogleFindMy-HA; 1.9.0 of 2026-11-11; unofficial,
+  reverse-engineered). It reads every device of the Google account from Find Hub (phones,
+  tablets, Find Hub trackers; no brand list, the Pixel Tag isn't named yet). Login: a
+  `secrets.json` made by its Docker helper (Chrome in a container, login through noVNC on port
+  7900) or its `main.py` (selenium + undetected-chromedriver), with the account that owns the
+  tracker, **from the same public IP as HA** (Google ties the end-to-end keys to the account
+  and may revoke them from another IP or region); the contents go into the config flow. The
+  bundle carries the `shared_key` that decrypts the locations (without it: `keys_missing`).
+  Polls every 300 s (60 s minimum) plus FCM pushes; "Last Seen" sensor; accuracy gates. Known
+  issues: for some users it goes disconnected after a while; the login tooling breaks when
+  Google changes its login; a full HA restart after every update
+- **Freshness** (user, 2026-11-22): the location is old only while the key is *not* with A's
+  phone; while together, A's phone itself reports the tag. The dangerous stale case (A comes
+  home, leaves the key, goes out again) becomes an alarm: the key's last report is at home, not
+  near A's phone. What is left: the poll lag (≤ 5 min) after a very quick in-and-out
+- **HA computes one binary**, "key with A, away from home": A's phone confirmed away (a fix
+  within N min outside the home zone, not on the home Wi-Fi) and the tracker reported within N
+  min within X m of it. Anything else (unknown, unavailable, old, A's phone home) = no
+- **Homecomings never change** (user, 2026-11-22: "better no than unreliable"): when A comes
+  home, A's phone is home, the answer is no and Phase 5b alone decides, as today. The one
+  assumption, to verify before relying on it: A's phone's location is current when the door
+  opens (short N; the home Wi-Fi counts as home)
+- **Hub**: reads HA states (ESPHome SubscribeHomeAssistantStates, what its `homeassistant`
+  sensor platform uses; the hub accepts the subscription today and serves nothing): a Lua call
+  for an entity's state and age; no value, an old one, HA or Wi-Fi down = unknown
+- **keys-alarm**: Door opens, no tap, key confirmed away with A → silent; otherwise the rules of
+  Phase 5b. Unknown never silences
+- What it changes (2026-11-22): only F2 and F4, silent once the key is confirmed away (B going
+  out or opening shortly after A, while A is still near home, still alarms). Everything else as
+  in Phase 5b: F1, F8, F9, F11 (homecomings, above), F3, F5 (the key is in the house), F6, M1
+  (the key is at the door), F7 (no HA). No notification after the fact for M1 or F6 (user)
+- Open: N, X, and whether a Door opening after the key's last report should void "away"
+
 ### Phase 6 — Home Assistant integration (ESPHome native API) (built 2026-11-15; verified with aioesphomeapi and with the user's Home Assistant 2026.11.1)
 **One entity set, additive (user decision 2026-11-08; replaces the two modes of
 2026-11-07).** With the integration on, Home Assistant always sees every Zigbee device as
 its own sub-device of the hub, plus the hub's own entities, plus whatever enabled scripts
-publish. Enabling or disabling scripts never hides a device. The earlier design switched
-between "devices mode" (no script enabled) and "smart-device mode" (the hub as one device,
-Zigbee devices hidden): dropped because enabling a first script would have broken every HA
-dashboard, automation and history built on the devices; clutter is HA's to hide. Today
-nothing commands devices, so HA and scripts can't conflict; once devices can be set
-(`zb.set`, commands from HA), both may command the same device, and the last command wins —
-the same as two people at two switches.
+publish. Enabling or disabling scripts never hides a device (the earlier two-mode design hid
+the devices once a script was enabled, breaking every HA dashboard, automation and history built
+on them; clutter is HA's to hide). HA and scripts may command the same device: the last command
+wins, as with two people at two switches.
 
-Verified two ways: **aioesphomeapi 46.30.0** (the library Home Assistant's ESPHome integration
-uses; latest release, `uv run --with aioesphomeapi==46.30.0`) from the dev machine over the
-tailnet (the hub is in tailnet-only mode), and the **user's Home Assistant 2026.11.1** (which
-pins aioesphomeapi 46.25.0). Upstream read for the protocol: ESPHome 2026.10.2 `api.proto`, its
-Noise helper and noise component; HA core `esphome/` (entity identity, timestamp handling,
-connect sequence).
+Verified with **aioesphomeapi 46.30.0** (what HA's ESPHome integration uses; `uv run --with
+aioesphomeapi==46.30.0`) over the tailnet and with the **user's Home Assistant 2026.11.1**.
+Protocol read from ESPHome 2026.10.2 (`api.proto`, Noise) and HA core `esphome/`.
 
 - [x] **Real Home Assistant** (2026-11-15): the user's HAOS VM (2026.11.1, on another LAN) joined
       the tailnet with the Tailscale **app** (community `a0d7b954_tailscale`, defaults: kernel
       networking, no routes); `ha dns options --servers dns://100.100.100.100` (the app's
       documented step) so `*.ts.net` resolves in HA core. ESPHome integration added through HA's
       config flow (host `zigbee-hub.<tailnet>.ts.net`, port 6053, key) → 5 devices (hub, motion
-      sensor, Door, Keys, Script keys-alarm), 24 entities; then, per the user's HA rules: all in
-      area Soggiorno, entity names in Italian (Apertura, Batteria, Ultimo contatto, Attivo, …),
-      entity ids regenerated to match, the user's own names (Door, Keys, keys-alarm) kept
+      sensor, Door, Keys, Script keys-alarm), 24 entities, then named per the user's HA rules
   - HA's ESPHome integration hard-depends on `bluetooth` (manifest `dependencies`); the user had
     removed it. Accepted by the user for this case: the VM has no Bluetooth adapter
   - HA copies the hub's manufacturer/model ("Espressif / ESP32-C5 Zigbee hub") onto every
@@ -1930,34 +1688,21 @@ connect sequence).
     shutdown), close its clients and stop accepting: HA marks everything unavailable 0.1 s
     after the request. Reconnect took 25 s (hub listening again after 2.5 s): HA's retry
     backoff, with no zeroconf to hear the hub come back
-  - [x] **outgoing connection** (built and verified 2026-11-15; ESPHome `api: outgoing_connection:`,
-    aioesphomeapi `outgoing_connection.py`, read 2026-11-15). The device dials the client
-    instead of waiting: HA listens on TCP 6054, the device connects and sends its server hello
-    (name + MAC) first, HA picks the key by MAC and adopts that socket as the normal API
-    session (Noise roles unchanged: the device stays responder). ESPHome dials a configured IP,
-    or the last client that declared itself a dial-back target (HelloRequest field 4
-    `outgoing_connection_target`), after `delay` (default 60 s) with no client. HA 2026.11
-    declares its main session as a target (`declare_outgoing_target=True`). It needed a
-    tailnet grant: tagged devices could open no connections (the policy's grants were only
-    admin → * and * → internet)
-    - built as ESPHome does it: address stored on the flag (NVS "ha"/"dial", written only on
-      change), dial 3 s after start / 5 s after the target drops when no target is connected,
-      10 s connect timeout, backoff 5 s → 5 min ±20 %, server hello first, then the client
-      hello into the prologue as usual; DeviceInfo field 27 set. Tailnet targets wait for
-      Tailscale to be up. The user added a policy grant: host `zigbee-hub` → host
-      `homeassistant`, tcp:6054 only
-    - verified: HA declared itself, the hub remembered 100.x of HA; restart → HA unavailable
-      0.8 s after the request, hub dialed at 8.7 s after boot (as Tailscale came up),
-      connected 0.23 s later "(dialed by the hub)": **HA back 10.5 s after the request** (was
-      25 s). The very first dial after the update got no answer within 10 s, cause unknown
-      (not reproduced on the next restart); the retry was overtaken by HA's own reconnect.
-      Costs only time: worst case HA is back as slowly as before (its own retries)
-    - by design: the tailnet-only check counts Tailscale as up only once it is fully
-      connected, so HA's own retries that arrive through the tunnel before that (seen at 7.1 s,
-      "connected" at 8.7 s) are refused; the dial covers it (user, 2026-11-15: correct as is)
-    - seen once, not chased: a Tailscale control-connection drop 77 s after a boot
-      (`coord_recv failed`, reconnected in 3 s); the WireGuard tunnel and HA's session were
-      unaffected
+  - [x] **outgoing connection** (2026-11-15; ESPHome `api: outgoing_connection:`, aioesphomeapi
+    `outgoing_connection.py`): the device dials the client instead of waiting. HA listens on TCP
+    6054; the device connects and sends its server hello (name + MAC) first, HA picks the key by
+    MAC and adopts the socket as a normal API session (the device stays Noise responder).
+    Target: the last client that declared itself one (HelloRequest field 4
+    `outgoing_connection_target`; HA 2026.11 does), kept in NVS "ha"/"dial" (written only on
+    change). Dial 3 s after start / 5 s after the target drops, 10 s connect timeout, backoff
+    5 s → 5 min ±20 %; tailnet targets wait for Tailscale; DeviceInfo field 27 set. Needs a
+    tailnet grant (the user's policy: host `zigbee-hub` → host `homeassistant`, tcp:6054 only)
+    - verified: restart → HA unavailable 0.8 s after the request, hub dialed 8.7 s after boot (as
+      Tailscale came up), **HA back 10.5 s after the request** (25 s with HA's own retries). The
+      very first dial after the update got no answer within 10 s (not reproduced)
+    - by design (user: correct as is): Tailscale counts as up for the tailnet-only check only
+      once fully connected, so HA's own retries through the tunnel before that are refused; the
+      dial covers it
 - [x] **Setting** "Home Assistant integration", **off by default**, in the UI
       (Settings → Home Assistant) and as `flash.sh --prov-only --ha` at provisioning (one-shot
       like `--lan-access`: a fresh `ha_nonce` + `ha_key` in `prov`; a nonce not seen before
@@ -1965,11 +1710,9 @@ connect sequence).
       never starts, port 6053 closed, nothing advertised. Verified 2026-11-15: off → port
       closed (`nc`), on → listening, off again frees 6.3 KB internal + 279 KB PSRAM
   - `flash.sh --prov-only --ha` built, not run yet (Still to do)
-- [x] **Script entities (user decision 2026-11-07)**, in addition to the devices: one
-      switch per script (enable/disable); entities a script publishes through a small Lua
-      API (e.g. `ha.sensor(name, value)`, `ha.binary(name, on)`, `ha.event(name)`), so a
-      script can expose "alarm armed", "doors open: 2", "alarm triggered". A disabled
-      script's entities stay, unavailable (history kept); deleting the script removes them
+- [x] **Script entities (user decision 2026-11-07)**, in addition to the devices: a switch per
+      script and the entities it publishes. A disabled script's entities stay (history kept);
+      deleting the script removes them
   - built: each script is its **own sub-device** "Script <name>" (Claude's choice: short
     entity names, the switch next to what it publishes) with switch "Enabled" (config
     category); `ha.sensor(name, value, {unit, device_class, decimals, state_class, icon})`,
@@ -2017,8 +1760,7 @@ connect sequence).
   - verified: connect + handshake 0.49 s over the tailnet; wrong key →
     `InvalidEncryptionKeyAPIError` ("Handshake MAC failure"); plaintext client →
     `RequiresEncryptionAPIError` ("Bad indicator byte"). 200 s connected with keepalive 15 s:
-    still connected after 200 s with aioesphomeapi keepalive 15 s, 27 state messages in
-    total (initial set + uptime/signal once a minute)
+    27 state messages (initial set + uptime/signal once a minute)
 - [x] mDNS `_esphomelib._tcp` so HA discovers the hub automatically on the LAN.
       Over the tailnet (HA elsewhere) mDNS doesn't cross: add it in HA by
       MagicDNS name, `zigbee-hub.<tailnet>.ts.net:6053`. In tailnet-only access mode
@@ -2031,11 +1773,7 @@ connect sequence).
   - [x] tailnet-only: `web_fd_allowed()` (= `access_lan_open() || access_fd_via_tailnet()`)
     right after accept(). Verified: from the LAN IP → reset, logged "refused: tailnet-only
     access"; over the tailnet → connects
-- [x] **Sub-devices** (HA/ESPHome 2025.7+): hub = main device, each
-      Zigbee device = sub-device with its own name/area/manufacturer/model from the
-      interview. `device_id` field numbers per entity type are in the reference
-      repo's CLAUDE.md ("Protobuf device_id Field Numbers") — verify against the
-      current `api.proto` before relying on them
+- [x] **Sub-devices** (HA/ESPHome 2025.7+): hub = main device, each Zigbee device a sub-device
   - the protocol's `DeviceInfo` has only id, name and area: **no manufacturer or model per
     sub-device**. Name only; no areas (rooms: not doing). Field numbers taken from
     `api.proto` 2026.10.2 (they match the reference's table); state messages carry
@@ -2048,7 +1786,7 @@ connect sequence).
   - from the server clusters (`zb_snapshot`): IAS → "Contact" (`opening`) / "Motion" /
     "Smoke" / "Water leak" / "Carbon monoxide" / "Vibration" + "Tamper", "Battery low";
     Power Config → "Battery" %, "Battery voltage" (disabled by default); Temperature,
-    Humidity, Occupancy, On/Off ("Power": binary sensor until 2026-11-17, now a switch),
+    Humidity, Occupancy, On/Off ("Power", a switch),
     Electrical Measurement ("Power draw" W, "Voltage", "Current"), Metering ("Energy" kWh,
     total_increasing); every device: "Online" (connectivity),
     "Signal" dBm (RSSI: the registry has no LQI; disabled by default, Claude's choice as ZHA
@@ -2070,13 +1808,11 @@ connect sequence).
     (no ±1 dBm history spam). Verified: button → pairing open (120 s) 0.09 s later, closed
     again from the UI API
 - [x] **The hub is a motion sensor itself** (user, 2026-11-08): Wi-Fi motion sensing
-      (`components/motion`, Phase 5b) exposed as a `binary_sensor` with
-      device_class `motion` on the hub's own device (Moving = on), with "no signal" (Wi-Fi
-      down, no frames) reported as unavailable, not as "not moving"
-  - "no signal" = `missing_state` → HA shows unknown (see script entities)
-  - since 2026-11-15 a sub-device of its own, "Motion sensor" (user: it's a device), with
-    one unnamed entity so HA shows the device name; was "Motion" on the hub device. In the
-    user's HA: "Sensore di movimento", `binary_sensor.sensore_di_movimento`, reporting off
+      (`components/motion`, Phase 5b) as a `binary_sensor`, device_class `motion` (Moving = on);
+      "no signal" (Wi-Fi down, no frames) = `missing_state`, shown as unknown, never as "not
+      moving". A sub-device of its own, "Motion sensor" (user, 2026-11-15: it's a device), with
+      one unnamed entity so HA shows the device name (in the user's HA
+      `binary_sensor.sensore_di_movimento`)
   - [x] moving ↔ not moving seen in HA (2026-11-15, the user walking and stopping): off → on →
     off → on → off → on within a minute, as they moved
 - [x] Wire-format safety: every length off the socket bounded before use
@@ -2100,20 +1836,11 @@ connect sequence).
       task and entity table only allocated when it's on). Measured: off 70.5 KB internal
       free / on 64.2 KB (6 KB stack + sockets); PSRAM +279 KB on. A tiny event queue
       (8 entries, PSRAM) stays after the first time it's on
-- [x] Verified: HA discovers the hub, adopts with the key, shows each paired device as
-      a sub-device and the hub's own entities; enabling a script that publishes entities
-      adds them and leaves every device and its history in place; disabling it leaves
-      its entities unavailable
-  - in the user's HA 2026.11.1 (2026-11-15, see "Real Home Assistant" above): adopted with the
-    key, devices and entities right, a script's new entities added while every device stayed,
-    switched off → its entities unknown (the protocol has no per-entity unavailable). **Auto
-    discovery cannot be tested yet** (see mDNS above)
 - [x] **The hub's UI inside Home Assistant** (2026-11-17, for networks that reach HA but not the
       tailnet): local HA app `local_zigbee_hub` (`ha_app/`, installed in
       `/mnt/data/supervisor/apps/local/zigbee_hub` on the HAOS VM), Alpine 3.24 + nginx 1.30.6
-      (1.30.7 since app 1.2.1, 2026-11-18: a plain rebuild kept 1.30.6 from Docker's cached `apk add`
-      layer, so the Dockerfile now puts `BUILD_VERSION` into that step and each version bump
-      reinstalls the packages; installed through `vpn-it` → `ha apps update`, verified `nginx -v`)
+      (1.30.7 since app 1.2.1: Docker's cached `apk add` layer had kept 1.30.6, so `BUILD_VERSION`
+      is now part of that step and every version bump reinstalls the packages)
       reverse proxy to the hub's tailnet IP on Ingress port 8099 (`allow 172.30.32.2; deny all`),
       shown as a sidebar panel ("Zigbee Hub", `mdi:zigbee`, `panel_admin: false`).
   - UI (`index.html`, `app.js`) switched to relative paths (`style.css`, `app.js`, `cm.js`,
@@ -2151,26 +1878,13 @@ hardware is there to be used. No pre-emptive audits or cuts. Every phase still
 records free and lowest internal heap in its verification notes, so a shortage is
 seen coming.
 
-Where it stands: after Phase 2, **133 KB free, lowest 98 KB** (Wi-Fi + web UI +
-WebSocket client + on-board log); with Zigbee (Phase 3) **95 KB free, lowest 63 KB**;
-with Tailscale (Phase 4, 2026-11-07: Zigbee + Wi-Fi + web + Tailscale with 3 DERP
-connections, a UI WebSocket client, IPv6 off) **78.5 KB free, lowest 41.5 KB** (the
-lowest is early in boot). Pulled so far: lever 3 (mbedTLS in PSRAM) and lever 4 for
-microlink's four tasks and the two Phase 4 watcher tasks (none of them writes flash).
-With the Lua engine (Phase 5, 2026-11-07, no scripts): **74 KB free, lowest 37–40 KB** —
-the engine's 160 KB stack is in PSRAM, so it cost ~4 KB internal, not the 8–16 KB expected.
-With Wi-Fi CSI compiled in (2026-11-08) the lowest fell to 14.7 KB; lever 2 pulled (static RX
-buffers 16 → 8): **69 KB free, lowest 32.9 KB** with motion sensing on.
-With the Home Assistant API on and a client connected (2026-11-15): **62–64 KB free, lowest
-26.1 KB** when it starts at boot (28.7 KB when switched on later); off it gives the ~6 KB
-back. Its 5 KB stack is internal only because a switch command saves the script list to
-flash: handing that write to another task (e.g. `auto_io`) would let the stack move to PSRAM
-if RAM gets short.
-With device firmware updates (OTA server, update entities; 2026-11-18): **64.7 KB free, lowest
-24.6 KB**. After the per-device HA settings and the Tailscale security update
-(2026-11-18): **58 KB free, lowest 20.9 KB** (16.7 KB until the new DISCO probe and filter tables
-moved to PSRAM). The image, the download task's stack and mbedTLS are in PSRAM; where the other
-1.5 KB went (the stack's OTA server cluster, the larger HA entity table?) was not measured.
+Where it stands (2026-11-18, everything on, HA connected): **58 KB free, lowest 20.9 KB** (the
+lowest is early in boot). Each phase's cost is in its notes; the big steps: Zigbee ~40 KB,
+Tailscale ~17 KB, Wi-Fi CSI (lowest 30 → 14.7 KB until lever 2), the HA API ~6 KB (its 5 KB
+stack is internal only because a switch command saves the script list to flash: handing that
+write to `auto_io` would let it move to PSRAM). Pulled so far: lever 2 (static RX buffers
+16 → 8), lever 3 (mbedTLS in PSRAM), lever 4 for microlink's four tasks, the Phase 4 watchers,
+the Lua engine (160 KB stack) and the OTA download task.
 
 Levers, roughly cheapest first — pull only what's needed:
 1. Wi-Fi code out of IRAM (`CONFIG_ESP_WIFI_IRAM_OPT`, `_RX_IRAM_OPT`,
@@ -2215,35 +1929,27 @@ All measured there on the same chip; re-verify, don't assume.
 
 ## Decisions (user; 2026-11-04 unless dated)
 
-- **Tailscale = [microlink](https://github.com/CamM2325/microlink)**, and we're free
-  to modernise it: port to IDF v6.1 / mbedTLS 4 / PSA, newer deps, drop what we
-  don't need. It's our fork once copied into `components/tailscale/`.
-- **"Scanning" = discovery, not QR.** Success criterion: *put the battery in a
-  random cheap reed sensor and the hub finds it.* No camera, no install codes.
-- **HA entities are additive** (opt-in setting on; 2026-11-08, replaces the two modes of
-  2026-11-07): every Zigbee device always appears as its own HA device; the hub's own
-  entities and whatever enabled scripts publish come on top. Scripts never hide devices.
-- **Lua** for automations (see Phase 5).
-- **Script editor = CodeMirror 6**, prebuilt and committed (2026-11-07; Monaco rejected:
-  no mobile support, several MB). Committed so the firmware build needs no Node.
-- **No overrides of CodeMirror's own styles** (2026-11-08): the theme sets only what makes
-  the editor sit in the page; CodeMirror is told light or dark and uses its own defaults.
-- **Light/dark**: follows the system, with a header toggle that overrides it (2026-11-08).
-- **GPIO pins are claimed only while a script loads** (2026-11-07), so conflicts show at
-  Save. Secrets and GPIO settings live on the Automations page (2026-11-07).
-- **Commanding Zigbee devices** (2026-11-07, built 2026-11-17 with the first plug): scripts
-  (`zb.set`, `zb.toggle`), Home Assistant (switch) and the UI (Turn on/off on the device card;
-  user, 2026-11-17, replacing "no controls in the UI") switch On/Off devices; last command wins.
-- **No last-known clock in NVS** (2026-11-07): after a power-off it would be wrong; cron
-  waits for SNTP instead. Soft resets keep the RTC time.
-- **Router**: test on DFS channel 52 first; move to 36–48 only if measurements are bad.
-- **Tailnet-only access**: once Tailscale works, an option to drop the password
-  and listen only on the Tailscale interface (Phase 4, "Access mode").
-- **The hub's UI proxied through Home Assistant needs no password** (2026-11-17): the HA UI is
-  trusted; whoever can open HA may control the hub.
-- **No Zigbee Green Power** (2026-11-18): not supported, documented in README.
+An index; the reasons are in the phases.
+- **Tailscale = [microlink](https://github.com/CamM2325/microlink)**, our fork, free to modernise (Phase 4)
+- **"Scanning" = discovery, not QR**: put the battery in a random cheap reed sensor and the hub
+  finds it; no camera, no install codes (Phase 3)
+- **HA entities are additive** (2026-11-08): scripts never hide devices (Phase 6)
+- **Lua** for automations; editor **CodeMirror 6**, prebuilt and committed (no Node in the
+  firmware build), its own styles never overridden (Phase 5)
+- **Light/dark** follows the system; a header toggle overrides it (2026-11-08)
+- **GPIO pins are claimed only while a script loads**, so conflicts show at Save; Secrets and
+  GPIO live on the Automations page (2026-11-07)
+- **Commanding Zigbee devices** from scripts, Home Assistant and the UI; last command wins (2026-11-17)
+- **No last-known clock in NVS**: cron waits for SNTP after a power-off (2026-11-07)
+- **Router**: DFS tested first; it measured fine (Phase 1)
+- **Tailnet-only access** without a password (Phase 4, "Access mode")
+- **The hub's UI proxied through Home Assistant needs no password** (2026-11-17): whoever can
+  open HA may control the hub
+- **No Zigbee Green Power** (2026-11-18), documented in README
 - **Names in the firmware are English** (2026-11-18), also what Home Assistant shows as is
-  (select options); the user renames entities in HA. Italian is for what's built in HA itself.
+  (select options); the user renames entities in HA. Italian only for what's built in HA itself
+- **Where the key is** comes from Home Assistant (a Find Hub tracker), never guessed by the hub;
+  unknown always counts as "not confirmed away" (2026-11-22, Phase 5c)
 
 ## Conventions
 

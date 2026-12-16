@@ -67,6 +67,8 @@ struct wireguard_device *wireguardif_device(struct netif *netif) {
 
 #include <stdio.h>
 #include <stdbool.h>
+#include "esp_log.h"
+#include "esp_heap_caps.h"
 
 // Debug logging - disable for production to reduce CPU/thermal load
 // Set to 0 to disable verbose WireGuard debug output
@@ -235,6 +237,103 @@ static err_t wireguardif_device_output(struct wireguard_device *device, struct p
 	return udp_sendto(device->udp_pcb, q, ipaddr, port);
 }
 
+/* hub port: packets for a peer with no usable session wait here (wireguard-go's queue.staged)
+ * and go out once one is made, instead of being lost. Queue and copies in PSRAM, created on
+ * first use and freed when empty. Full: the oldest is dropped, as wireguard-go does */
+#define WG_STAGED_MAX     16
+#define WG_STAGED_PKT_MAX 1500
+
+struct wireguard_staged {
+	uint8_t head;
+	uint8_t count;
+	uint16_t len[WG_STAGED_MAX];
+	uint8_t *pkt[WG_STAGED_MAX];
+};
+
+static err_t wireguardif_output_to_peer(struct netif *netif, struct pbuf *q, const ip4_addr_t *ipaddr, struct wireguard_peer *peer);
+
+// The keypair wireguardif_output_to_peer would send with, or NULL
+static struct wireguard_keypair *usable_keypair(struct wireguard_peer *peer) {
+	struct wireguard_keypair *keypair = &peer->curr_keypair;
+	if (keypair->valid && (!keypair->initiator) && (keypair->last_rx == 0)) {
+		keypair = &peer->prev_keypair;
+	}
+	if (keypair->valid && (keypair->initiator || keypair->last_rx != 0) &&
+			!wireguard_expired(keypair->keypair_millis, REJECT_AFTER_TIME) &&
+			(keypair->sending_counter < REJECT_AFTER_MESSAGES)) {
+		return keypair;
+	}
+	return NULL;
+}
+
+static void staged_drop_all(struct wireguard_peer *peer) {
+	struct wireguard_staged *s = peer->staged;
+	if (!s) {
+		return;
+	}
+	for (int i = 0; i < s->count; i++) {
+		heap_caps_free(s->pkt[(s->head + i) % WG_STAGED_MAX]);
+	}
+	heap_caps_free(s);
+	peer->staged = NULL;
+}
+
+static bool staged_push(struct wireguard_peer *peer, struct pbuf *q) {
+	if (q->tot_len == 0 || q->tot_len > WG_STAGED_PKT_MAX) {
+		return false;
+	}
+	struct wireguard_staged *s = peer->staged;
+	if (!s) {
+		s = heap_caps_calloc(1, sizeof(*s), MALLOC_CAP_SPIRAM);
+		if (!s) {
+			return false;
+		}
+		peer->staged = s;
+	}
+	uint8_t *buf = heap_caps_malloc(q->tot_len, MALLOC_CAP_SPIRAM);
+	if (!buf) {
+		if (s->count == 0) {
+			heap_caps_free(s);
+			peer->staged = NULL;
+		}
+		return false;
+	}
+	pbuf_copy_partial(q, buf, q->tot_len, 0);
+	if (s->count == WG_STAGED_MAX) {
+		heap_caps_free(s->pkt[s->head]);
+		s->head = (s->head + 1) % WG_STAGED_MAX;
+		s->count--;
+	}
+	uint8_t tail = (s->head + s->count) % WG_STAGED_MAX;
+	s->pkt[tail] = buf;
+	s->len[tail] = q->tot_len;
+	s->count++;
+	return true;
+}
+
+// Sends what waits, oldest first, while a session can carry it
+static void staged_send(struct netif *netif, struct wireguard_peer *peer) {
+	struct wireguard_staged *s = peer->staged;
+	while (s && s->count > 0 && usable_keypair(peer)) {
+		uint8_t i = s->head;
+		struct pbuf *p = pbuf_alloc(PBUF_RAW, s->len[i], PBUF_RAM);
+		if (!p) {
+			return;  // tried again on the next periodic tick
+		}
+		pbuf_take(p, s->pkt[i], s->len[i]);
+		heap_caps_free(s->pkt[i]);
+		s->head = (s->head + 1) % WG_STAGED_MAX;
+		s->count--;
+		wireguardif_output_to_peer(netif, p, NULL, peer);
+		pbuf_free(p);
+		s = peer->staged;
+	}
+	if (s && s->count == 0) {
+		heap_caps_free(s);
+		peer->staged = NULL;
+	}
+}
+
 static err_t wireguardif_output_to_peer(struct netif *netif, struct pbuf *q, const ip4_addr_t *ipaddr, struct wireguard_peer *peer) {
 	// The LWIP IP layer wants to send an IP packet out over the interface - we need to encrypt and send it to the peer
 	struct message_transport_data *hdr;
@@ -359,6 +458,23 @@ static err_t wireguardif_output_to_peer(struct netif *netif, struct pbuf *q, con
 		// No valid keys!
 		result = ERR_CONN;
 	}
+	if (result == ERR_CONN && q) {
+		/* Data for a peer with no usable session asks for a new one, as wireguard-go's
+		 * SendStagedPackets() → SendHandshakeInitiation(false): even after the timer gave up,
+		 * with a fresh attempt count. Rate-limited by REKEY_TIMEOUT; the X25519 runs in
+		 * wireguardif_periodic, off this thread. The packet waits in the staged queue */
+		if (staged_push(peer, q)) {
+			result = ERR_OK;  // queued, like a write to wireguard-go's TUN
+		}
+		if (!peer->send_handshake && wireguardif_can_send_initiation(peer)) {
+			// once per handshake sent (at most every REKEY_TIMEOUT): the hub log shows who starts a session
+			ESP_LOGI("wg", "no session with peer %02x%02x%02x%02x: data asks for a handshake",
+			         peer->public_key[0], peer->public_key[1], peer->public_key[2], peer->public_key[3]);
+		}
+		peer->active = true;
+		peer->handshake_attempts = 0;
+		peer->send_handshake = true;
+	}
 	return result;
 }
 
@@ -427,6 +543,7 @@ static void wireguardif_process_response_message(struct wireguard_device *device
 		printf("[WG] Session started, sending keepalive to %s:%u\n",
 		       ip_addr_isany(&peer->ip) ? "DERP" : ipaddr_ntoa(&peer->ip), peer->port);
 		wireguardif_send_keepalive(device, peer);
+		staged_send(device->netif, peer);
 
 		// Set the IF-UP flag on netif
 		/* hub port: link stays up (set once by ml_wg_mgr via netifapi). Toggling it here
@@ -621,6 +738,7 @@ static void wireguardif_process_data_message(struct wireguard_device *device, st
 	} else {
 		// Could not locate valid keypair for remote index
 	}
+	staged_send(device->netif, peer);
 }
 
 static struct pbuf *wireguardif_initiate_handshake(struct wireguard_device *device, struct wireguard_peer *peer, struct message_handshake_initiation *msg, err_t *error) {
@@ -1016,6 +1134,7 @@ err_t wireguardif_remove_peer(struct netif *netif, u8_t peer_index) {
 	struct wireguard_peer *peer;
 	err_t result = wireguardif_lookup_peer(netif, peer_index, &peer);
 	if (result == ERR_OK) {
+		staged_drop_all(peer);
 		crypto_zero(peer, sizeof(struct wireguard_peer));
 		peer->valid = false;
 		result = ERR_OK;
@@ -1032,6 +1151,9 @@ void wireguardif_shutdown(struct netif *netif) {
 	// Cancel the periodic timer BEFORE freeing any resources
 	// This prevents use-after-free in wireguardif_tmr callback
 	sys_untimeout(wireguardif_tmr, device);
+	for (int x = 0; x < WIREGUARD_MAX_PEERS; x++) {
+		staged_drop_all(&device->peers[x]);
+	}
 }
 
 err_t wireguardif_update_endpoint(struct netif *netif, u8_t peer_index, const ip_addr_t *ip, u16_t port) {
@@ -1135,6 +1257,7 @@ static bool should_send_initiation(struct wireguard_peer *peer) {
 			// handshake every 5 s: give up after 90 s like wireguard-go
 			if (peer->handshake_attempts >= MAX_TIMER_HANDSHAKES) {
 				peer->active = false;
+				staged_drop_all(peer);
 			} else {
 				result = true;
 			}
@@ -1205,6 +1328,7 @@ static void wireguardif_tmr(void *arg) {
 				// Revert back to default IP/port if these were altered
 				peer->ip = peer->connect_ip;
 				peer->port = peer->connect_port;
+				staged_drop_all(peer);
 			}
 			// Destroy any keypairs that can no longer be used to send or receive
 			if (should_destroy_keypair(&peer->curr_keypair)) {
@@ -1222,6 +1346,7 @@ static void wireguardif_tmr(void *arg) {
 			if (should_send_initiation(peer)) {
 				wireguard_start_handshake(device->netif, peer);
 			}
+			staged_send(device->netif, peer);
 
 			if ((peer->curr_keypair.valid) || (peer->prev_keypair.valid)) {
 				link_up = true;
@@ -1261,6 +1386,7 @@ void wireguardif_periodic(struct netif *netif) {
 				peer->last_session_millis = 0;
 				peer->ip = peer->connect_ip;
 				peer->port = peer->connect_port;
+				staged_drop_all(peer);
 			}
 			if (should_destroy_keypair(&peer->curr_keypair)) {
 				keypair_destroy(&peer->curr_keypair);
@@ -1287,6 +1413,7 @@ void wireguardif_periodic(struct netif *netif) {
 				       peer->active, peer->send_handshake);
 				wireguard_start_handshake(device->netif, peer);
 			}
+			staged_send(device->netif, peer);
 			if ((peer->curr_keypair.valid) || (peer->prev_keypair.valid)) {
 				link_up = true;
 			}

@@ -192,6 +192,9 @@ struct wireguard_peer {
 
 	// We set this flag on RX/TX of packets if we think that we should initiate a new handshake
 	bool send_handshake;
+
+	// hub port: packets waiting for a session (wireguard-go's queue.staged), in PSRAM; NULL = none
+	struct wireguard_staged *staged;
 };
 
 struct wireguard_device {

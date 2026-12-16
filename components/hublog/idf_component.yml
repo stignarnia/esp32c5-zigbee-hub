@@ -1,2 +1,2 @@
 dependencies:
-  joltwallet/littlefs: "^1.23.1"
+  joltwallet/littlefs: "^1.23.4"

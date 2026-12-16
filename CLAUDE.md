@@ -79,7 +79,7 @@ Everything below follows from that ordering:
 |---|---|
 | ESP-IDF | **v6.1.1** (since 2026-11-18; v6.1 before), shallow clone in `.esp/esp-idf` |
 | Compiler | `riscv32-esp-elf-gcc` 15.2.0 in `.esp/tools` |
-| Python | CPython 3.14.10 via uv, venv `.esp/venv`, deps via `uv pip` + Espressif constraints |
+| Python | CPython 3.14.11 via uv, venv `.esp/venv`, deps via `uv pip` + Espressif constraints |
 | Activate | `source ./env.sh` (sets `IDF_*`, `UV_*`, `ESPPORT`, runs `export.sh`) |
 | Verified | hello_world built, flashed, ran (`.esp/smoke-test`) |
 | Updating IDF | `git fetch --depth 1 origin tag vX` + checkout + `git submodule update --init --depth 1 --recursive`, then `idf_tools.py install --targets esp32c5` (tools only) and the venv with `uv pip install -r requirements.core.txt -c espidf.constraints.vX.Y.txt` (fresh constraints from dl.espressif.com). **Never `install.sh`**: it deleted the uv venv to rebuild its own and failed (2026-11-18). `idf_tools.py uninstall --remove-archives` drops tools the version no longer uses |
@@ -260,6 +260,13 @@ evidence; where something is still open there, it points here.
       Wi-Fi's coex slot (measured 2026-11-17, Phase 3). Registration no longer depends on it;
       giving 802.15.4 priority while pairing is open would make joins themselves more reliable
       (user's call: Wi-Fi slower during those minutes)
+- [ ] **No new WireGuard session after a peer restart** (2026-12-14: HA's VM rebooted, the
+      hub's dials to HA timed out for 44 h). Proven 2026-12-16 (HA's Tailscale stopped 210 s,
+      WireGuard headers captured on HA's NIC): with no valid keypair
+      `wireguardif_output_to_peer()` drops the packet (`ERR_CONN`) and asks for no handshake;
+      the timer gives up after 90 s, ml_wg_mgr's one-shot fires only on a new path. Back only
+      when HA sent its own WG-INIT. **To build**, as wireguard-go's `SendStagedPackets()`:
+      data with no usable keypair → `active`, `handshake_attempts = 0`, `send_handshake`
 - [ ] Optional: signed updates (design in Phase 2)
 - [ ] Where the key is, from Home Assistant (Phase 5c): the hub reading HA states, the keys-alarm
       rule; waits for a Pixel Tag sold in the EU
@@ -418,7 +425,7 @@ Notes from the first boot:
     window are lost. Hence the gating
 - [x] Log channel + RSSI + band on connect; `HUB_READY ip=… net=… ch=… rssi=… boot_ms=…`
       line for tools
-- [x] mDNS `zigbee-hub.local` (espressif/mdns 1.15.0; 1.15.1 since 2026-11-15) — resolves from the dev machine
+- [x] mDNS `zigbee-hub.local` (espressif/mdns 1.15.0; 1.15.1 since 2026-11-15, 1.16.0 since 2026-12-16) — resolves from the dev machine
 - [x] Verified on the home network **as-is, DFS**: see measurements. 22 min serial soak: 0 disconnects.
       **`hublog` soak 2026-11-04 21:18 → 2026-11-06 15:43 UTC (42.4 h, 508 samples, no gaps):
       0 disconnects, 0 NO_AP_FOUND, 0 failovers, 0 driver restarts, 0 watchdog reboots,
@@ -604,7 +611,7 @@ OTA bookkeeping), `wifi5g` (runtime network API).
 
 #### On-board diagnostic log (`hublog`, user request; stays in the final build)
 For long tests without a serial cable: log on the board, download later.
-- [x] `/storage` = LittleFS (joltwallet/littlefs 1.23.1) on the `storage`
+- [x] `/storage` = LittleFS (joltwallet/littlefs 1.23.1; 1.23.4 since 2026-12-16) on the `storage`
       partition; first mount formats it (one-time "Corrupted dir pair" error is
       just the blank partition). Mount 5 ms
 - [x] `esp_log_set_vprintf` hook keeps WARN/ERROR from everything + INFO from
@@ -643,7 +650,7 @@ For long tests without a serial cable: log on the board, download later.
   (min ~111 KB)
 
 ### Phase 3 — Zigbee coordinator + enrollment (done 2026-11-06; availability tracking not yet observed firing)
-- [x] `espressif/esp-zigbee-lib` **2.1.0** (released 2026-10-30, built against IDF
+- [x] `espressif/esp-zigbee-lib` **2.1.0** (released 2026-10-30; **2.1.1** since 2026-12-16; built against IDF
       5.5.6) builds and links on IDF 6.1. Stack NVRAM in the NVS `zb_storage` partition
 - [x] **Coex before Wi-Fi connects**: `esp_coex_wifi_i154_enable()` in `zb_start()`,
       before `wifi5g_start()`
@@ -1166,6 +1173,10 @@ Offered in the UI (Settings → Tailscale) once Tailscale is connected. Code:
       from peer A). `flash.sh --ota` with no `--host` → tailnet name, no password, upload 22.8 s,
       mode kept after reboot. `flash.sh --prov-only --lan-access`: mode off, LAN + password and
       mDNS back
+
+#### Library check (2026-12-16)
+IDF, Lua, wireguard-lwip, microlink (past 1cb8d1c: README/CI) current. Updated: esp-zigbee-lib
+2.1.1, mdns 1.16.0, littlefs 1.23.4, CodeMirror (cm.js rebuilt), CPython 3.14.11, HA app Alpine 3.25
 
 #### Security update from upstream (2026-11-18)
 Library check (user: "check if ANY of the libraries we use have updates"): ESP-IDF v6.1.1,
@@ -1840,7 +1851,7 @@ Protocol read from ESPHome 2026.10.2 (`api.proto`, Noise) and HA core `esphome/`
       tailnet): local HA app `local_zigbee_hub` (`ha_app/`, installed in
       `/mnt/data/supervisor/apps/local/zigbee_hub` on the HAOS VM), Alpine 3.24 + nginx 1.30.6
       (1.30.7 since app 1.2.1: Docker's cached `apk add` layer had kept 1.30.6, so `BUILD_VERSION`
-      is now part of that step and every version bump reinstalls the packages)
+      is now part of that step and every version bump reinstalls the packages; app 1.2.2, 2026-12-16: Alpine 3.25, nginx 1.30.9)
       reverse proxy to the hub's tailnet IP on Ingress port 8099 (`allow 172.30.32.2; deny all`),
       shown as a sidebar panel ("Zigbee Hub", `mdi:zigbee`, `panel_admin: false`).
   - UI (`index.html`, `app.js`) switched to relative paths (`style.css`, `app.js`, `cm.js`,

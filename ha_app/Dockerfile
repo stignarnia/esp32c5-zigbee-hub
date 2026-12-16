@@ -1,4 +1,4 @@
-ARG BUILD_FROM=alpine:3.24
+ARG BUILD_FROM=alpine:3.25
 FROM ${BUILD_FROM}
 # The app version is part of this step, so each new version installs the packages' newest release
 # instead of reusing a cached layer

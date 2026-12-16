@@ -468,7 +468,7 @@ static err_t wireguardif_output_to_peer(struct netif *netif, struct pbuf *q, con
 		}
 		if (!peer->send_handshake && wireguardif_can_send_initiation(peer)) {
 			// once per handshake sent (at most every REKEY_TIMEOUT): the hub log shows who starts a session
-			ESP_LOGI("wg", "no session with peer %02x%02x%02x%02x: data asks for a handshake",
+			ESP_LOGI("ts", "wg: no session with peer %02x%02x%02x%02x: data asks for a handshake",
 			         peer->public_key[0], peer->public_key[1], peer->public_key[2], peer->public_key[3]);
 		}
 		peer->active = true;

@@ -260,13 +260,12 @@ evidence; where something is still open there, it points here.
       Wi-Fi's coex slot (measured 2026-11-17, Phase 3). Registration no longer depends on it;
       giving 802.15.4 priority while pairing is open would make joins themselves more reliable
       (user's call: Wi-Fi slower during those minutes)
-- [ ] **No new WireGuard session after a peer restart** (2026-12-14: HA's VM rebooted, the
-      hub's dials to HA timed out for 44 h). Proven 2026-12-16 (HA's Tailscale stopped 210 s,
-      WireGuard headers captured on HA's NIC): with no valid keypair
-      `wireguardif_output_to_peer()` drops the packet (`ERR_CONN`) and asks for no handshake;
-      the timer gives up after 90 s, ml_wg_mgr's one-shot fires only on a new path. Back only
-      when HA sent its own WG-INIT. **To build**, as wireguard-go's `SendStagedPackets()`:
-      data with no usable keypair → `active`, `handshake_attempts = 0`, `send_handshake`
+- [x] **No new WireGuard session after a peer restart** (2026-12-14: HA's VM rebooted, the
+      hub's dials to HA timed out for 44 h): with no valid keypair the hub dropped the data and
+      asked for no handshake. Fixed 2026-12-16 (8fd8c05), as wireguard-go: data starts a
+      handshake and waits in a PSRAM queue. Verified: HA's Tailscale off 6 min, its entry
+      disabled (only the hub can start), first dial after → `wg: no session … data asks for a
+      handshake`, refused by HA 0.4 s later: packets through
 - [ ] Optional: signed updates (design in Phase 2)
 - [ ] Where the key is, from Home Assistant (Phase 5c): the hub reading HA states, the keys-alarm
       rule; waits for a Pixel Tag sold in the EU
@@ -1851,7 +1850,8 @@ Protocol read from ESPHome 2026.10.2 (`api.proto`, Noise) and HA core `esphome/`
       tailnet): local HA app `local_zigbee_hub` (`ha_app/`, installed in
       `/mnt/data/supervisor/apps/local/zigbee_hub` on the HAOS VM), Alpine 3.24 + nginx 1.30.6
       (1.30.7 since app 1.2.1: Docker's cached `apk add` layer had kept 1.30.6, so `BUILD_VERSION`
-      is now part of that step and every version bump reinstalls the packages; app 1.2.2, 2026-12-16: Alpine 3.25, nginx 1.30.9)
+      is now part of that step and every version bump reinstalls the packages; the Supervisor rejected `build.yaml`'s `alpine:3.24` and used HA's base image: since app 1.2.3 no
+      `build.yaml`, the Dockerfile's `alpine:3.25` applies)
       reverse proxy to the hub's tailnet IP on Ingress port 8099 (`allow 172.30.32.2; deny all`),
       shown as a sidebar panel ("Zigbee Hub", `mdi:zigbee`, `panel_admin: false`).
   - UI (`index.html`, `app.js`) switched to relative paths (`style.css`, `app.js`, `cm.js`,
